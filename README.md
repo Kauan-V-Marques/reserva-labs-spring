@@ -28,6 +28,36 @@ ALTER TABLE reservations
     WHERE (status = 'CONFIRMED');
 ```
 
+### Fluxo de uma reserva
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Usuário
+    participant C as ReservationController
+    participant S as ReservationService
+    participant DB as PostgreSQL
+
+    U->>C: POST /api/reservations
+    C->>C: Bean Validation (400 se inválido)
+    C->>S: create(request)
+    S->>DB: SELECT laboratory ... FOR UPDATE
+    alt laboratório não existe
+        S-->>U: 404 Not Found
+    end
+    S->>S: ReservationRules.validate (horário, duração, capacidade, antecedência)
+    alt regra violada
+        S-->>U: 422 Business rule violated
+    end
+    S->>DB: existe reserva confirmada sobreposta?
+    alt sim
+        S-->>U: 409 Conflict
+    end
+    S->>DB: INSERT reservation (exclusion constraint confere de novo)
+    DB-->>S: ok
+    S-->>U: 201 Created
+```
+
 ## Tecnologias
 
 | | |
