@@ -5,7 +5,12 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
-/** Calcula os horários livres de um dia: expediente menos as reservas confirmadas. */
+/**
+ * Calcula os horários livres de um dia: expediente menos as reservas confirmadas.
+ *
+ * <p>Reservas que caem total ou parcialmente fora do expediente (por exemplo, depois que o horário do
+ * laboratório foi alterado) são recortadas ao expediente, então nenhum horário livre passa do fechamento.
+ */
 public final class AvailabilityCalculator {
 
     private AvailabilityCalculator() {
@@ -17,7 +22,7 @@ public final class AvailabilityCalculator {
         LocalTime cursor = opensAt;
 
         for (TimeRange reservation : sorted) {
-            LocalTime start = max(reservation.start(), opensAt);
+            LocalTime start = min(max(reservation.start(), opensAt), closesAt);
             LocalTime end = min(reservation.end(), closesAt);
             if (start.isAfter(cursor)) {
                 free.add(new TimeRange(cursor, start));

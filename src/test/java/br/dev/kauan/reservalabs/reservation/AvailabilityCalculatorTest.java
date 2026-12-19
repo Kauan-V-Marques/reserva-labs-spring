@@ -52,4 +52,12 @@ class AvailabilityCalculatorTest {
                 range("08:00", "09:00"),
                 range("13:00", "18:00"));
     }
+
+    @Test
+    void reservationsOutsideOpeningHoursAreClampedToTheWorkingDay() {
+        var busy = List.of(range("06:00", "07:00"), range("17:00", "19:00"), range("19:30", "20:30"));
+
+        assertThat(AvailabilityCalculator.freeSlots(OPENS, CLOSES, busy))
+                .containsExactly(range("08:00", "17:00"));
+    }
 }
