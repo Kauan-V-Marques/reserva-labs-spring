@@ -1,0 +1,44 @@
+# Render Blueprint: free web service built from the Dockerfile, using a free Neon PostgreSQL database.
+# Step by step in the README, section "Deploy for free (Render + Neon)".
+services:
+  - type: web
+    name: reserva-labs
+    runtime: docker
+    plan: free
+    # Pick the Render region closest to your Neon project's region (Neon AWS us-east-1 -> virginia,
+    # us-east-2 -> ohio, us-west-2 -> oregon, eu-central-1 -> frankfurt, ap-southeast-1 -> singapore)
+    region: virginia
+    dockerfilePath: ./Dockerfile
+    # Readiness only reports whether the app has started; it does not query the database, so a Neon
+    # compute waking up from autosuspend never makes Render restart a healthy instance
+    healthCheckPath: /actuator/health/readiness
+    autoDeploy: true
+    envVars:
+      # Neon connection, asked for when the Blueprint is created (never committed).
+      # JDBC format: jdbc:postgresql://<host>/reservas?sslmode=require
+      - key: SPRING_DATASOURCE_URL
+        sync: false
+      - key: SPRING_DATASOURCE_USERNAME
+        sync: false
+      - key: SPRING_DATASOURCE_PASSWORD
+        sync: false
+      # Fictitious bookings for this week and the next, recreated idempotently on every start.
+      # json-logs is left out on purpose: Render's log viewer shows plain lines, which read better than ECS JSON.
+      - key: SPRING_PROFILES_ACTIVE
+        value: demo
+      # 512 MB instance: the heap gets 60% of the container, leaving ~200 MB for metaspace (Spring, Hibernate,
+      # springdoc), code cache, thread stacks and direct buffers, so the container is not OOM-killed.
+      # SerialGC has the smallest footprint and suits the fraction of a CPU the free plan gives; C1 only
+      # (TieredStopAtLevel=1) starts faster and uses less memory, trading peak throughput a demo does not need.
+      # On an OutOfMemoryError the JVM exits and Render restarts it instead of limping along.
+      - key: JAVA_TOOL_OPTIONS
+        value: >-
+          -XX:MaxRAMPercentage=60 -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xss512k
+          -XX:ReservedCodeCacheSize=64m -XX:+ExitOnOutOfMemoryError
+      # Few threads and connections: Neon free has a small connection budget and the instance little memory
+      - key: SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE
+        value: "3"
+      - key: SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE
+        value: "1"
+      - key: SERVER_TOMCAT_THREADS_MAX
+        value: "20"

@@ -508,6 +508,10 @@ class ReservationApiTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("UP"))
                 .andExpect(jsonPath("$.components.db.status").value("UP"));
+        // Health check do Render (render.yaml): só diz se a aplicação subiu, sem consultar o banco
+        mvc.perform(get("/actuator/health/readiness"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"));
         mvc.perform(get("/actuator/info"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.bookingRules.slotMinutes").value(15))
@@ -521,20 +525,21 @@ class ReservationApiTest {
     }
 
     @Test
-    void sampleDataLoaderCreatesAWeekOfBookingsThroughTheRules() throws Exception {
+    void sampleDataLoaderFillsThisWeekAndNextThroughTheRules() throws Exception {
         SampleDataLoader loader = new SampleDataLoader(service, reservationRepository, laboratoryRepository, clock);
 
-        org.assertj.core.api.Assertions.assertThat(loader.load()).isEqualTo(17);
+        // Segunda 08:00: a aula de informática das 08:00 de hoje já não pode ser criada; o resto das duas semanas sim
+        org.assertj.core.api.Assertions.assertThat(loader.load()).isEqualTo(27);
         org.assertj.core.api.Assertions.assertThat(loader.load()).isZero();
 
         mvc.perform(get("/api/reservations").param("email", "robotics.team@example.com"))
-                .andExpect(jsonPath("$.totalElements").value(5))
-                .andExpect(jsonPath("$.content[0].startsAt").value("2026-11-17T14:00:00"));
+                .andExpect(jsonPath("$.totalElements").value(10))
+                .andExpect(jsonPath("$.content[0].startsAt").value("2026-11-16T14:00:00"));
         mvc.perform(get("/api/reservations").param("email", "ana.souza@example.com"))
                 .andExpect(jsonPath("$.totalElements").value(6))
                 .andExpect(jsonPath("$.content[0].seriesId").exists());
         mvc.perform(get("/api/reservations").param("status", "CANCELLED"))
-                .andExpect(jsonPath("$.totalElements").value(1));
+                .andExpect(jsonPath("$.totalElements").value(2));
     }
 
     private ResultActions updateLab(String ifMatch, int capacity) throws Exception {

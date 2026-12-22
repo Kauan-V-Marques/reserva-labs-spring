@@ -17,6 +17,7 @@ The interesting part is **concurrency**: two people trying to book the same lab 
 - [Endpoints](#endpoints)
 - [Error responses](#error-responses)
 - [How to run](#how-to-run)
+- [Deploy for free (Render + Neon)](#deploy-for-free-render--neon)
 - [Tests and CI](#tests-and-ci)
 - [Project structure](#project-structure)
 
@@ -293,7 +294,7 @@ Errors follow **Problem Details (RFC 9457)**, always with a `timestamp` and the 
 docker compose up --build
 ```
 
-The API starts at http://localhost:8080 with 5 sample labs and, through the `demo` profile, a week of fictitious bookings (daily robotics practice, a weekly class series, workshops and a cancellation) created by the booking service itself, so every rule applies. Swagger UI is at http://localhost:8080/swagger-ui.html.
+The API starts at http://localhost:8080 with 5 sample labs and, through the `demo` profile, fictitious bookings for the current and the next week (daily robotics practice, a weekly class series, workshops and a cancellation) created by the booking service itself, so every rule applies. The loader runs on every start and is idempotent: a restart never duplicates bookings, and a restart weeks later tops the schedule up from "now", so the demo always has upcoming bookings. Swagger UI is at http://localhost:8080/swagger-ui.html.
 
 ### Observability
 
@@ -309,7 +310,68 @@ docker compose up -d db
 ./mvnw spring-boot:run
 ```
 
-Configuration is overridable with the usual Spring environment variables (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`) and `APP_TIMEZONE` (the `app.time-zone` property).
+Configuration is overridable with the usual Spring environment variables (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`) `APP_TIMEZONE` (the `app.time-zone` property) and `PORT` (HTTP port, 8080 by default).
+
+## Deploy for free (Render + Neon)
+
+The repository has a [`render.yaml`](render.yaml) Blueprint: a **free Render web service** built from the `Dockerfile`, connected to a **free Neon PostgreSQL** database. Flyway creates the tables on the first start and the `demo` profile adds the sample bookings.
+
+**1. Neon (database)**
+
+1. Sign in at [neon.tech](https://neon.tech) and open your project (or **New Project**; an existing project is fine, the API gets its own database).
+2. **Databases → New database**, name `reservas`, owner = the project's default role (e.g. `neondb_owner`).
+3. Click **Connect**, select the `reservas` database and **turn off "Connection pooling"** (Flyway needs a direct connection).
+4. Neon shows something like:
+   ```text
+   postgresql://neondb_owner:AbC123xyz@ep-cool-name-123456.us-east-1.aws.neon.tech/reservas?sslmode=require&channel_binding=require
+   ```
+   Split it into the three values the app expects (or pick **Java** in the snippet menu, which already shows the JDBC URL):
+
+   | Variable | Value |
+   |---|---|
+   | `SPRING_DATASOURCE_URL` | `jdbc:postgresql://ep-cool-name-123456.us-east-1.aws.neon.tech/reservas?sslmode=require` |
+   | `SPRING_DATASOURCE_USERNAME` | `neondb_owner` |
+   | `SPRING_DATASOURCE_PASSWORD` | `AbC123xyz` |
+
+   The URL keeps only host, database and `?sslmode=require`; user and password go in their own variables.
+
+**2. Render (API)**
+
+1. Sign in at [render.com](https://render.com) with GitHub.
+2. **New → Blueprint**, pick this repository (fork it first if it isn't yours) and branch `main`.
+3. Render reads `render.yaml` and asks for the three values above: paste them and click **Apply** (or **Deploy Blueprint**).
+4. The first build compiles the project inside Docker and takes a few minutes. When the service shows **Live**, the API is at `https://<service-name>.onrender.com` (the exact URL is at the top of the service page).
+
+Tip: `region: virginia` in `render.yaml` sits next to Neon's AWS `us-east-1`; if your Neon project is in another region, change it to the closest Render region (the comment in the file lists them) before creating the Blueprint.
+
+**3. Try it**
+
+- Swagger UI: `https://<service-name>.onrender.com/swagger-ui.html`
+- Health: `https://<service-name>.onrender.com/actuator/health`
+
+```bash
+API=https://<service-name>.onrender.com
+
+curl "$API/api/labs"
+curl "$API/api/labs/2/availability?date=$(date -d tomorrow +%F)"
+curl "$API/api/reservations?status=CONFIRMED&size=5"
+
+curl -X POST "$API/api/reservations" -H "Content-Type: application/json" -d '{
+  "laboratoryId": 3, "requesterName": "Visitor", "requesterEmail": "visitor@example.com",
+  "purpose": "Trying the API", "attendees": 10,
+  "startsAt": "'"$(date -d tomorrow +%F)"'T16:00", "endsAt": "'"$(date -d tomorrow +%F)"'T17:00"}'
+
+curl -X POST "$API/api/reservations/<id>/cancel" -H "Content-Type: application/json" \
+  -d '{"requesterEmail": "visitor@example.com"}'
+```
+
+(On macOS use `date -v+1d +%F` instead of `date -d tomorrow +%F`.)
+
+**What to expect on the free plans**
+
+- **Cold start:** a free Render service sleeps after 15 minutes without requests. The next request wakes it up, and a Spring Boot app on a fraction of a CPU takes **about 1–2 minutes** to answer; Neon's compute also wakes up from autosuspend on the first query. Open the URL, wait, and it is fast from then on.
+- **Memory:** the instance has 512 MB, so `render.yaml` caps the heap at 60% of it, uses SerialGC and the C1 compiler only, and keeps Tomcat (20 threads) and the Hikari pool (3 connections) small. The reasoning is in the comments of the file.
+- **Restarts are harmless:** the sample data is recreated idempotently on every start, and bookings made by visitors are kept (a slot someone already took is simply skipped).
 
 ## Tests and CI
 
@@ -317,9 +379,9 @@ Configuration is overridable with the usual Spring environment variables (`SPRIN
 ./mvnw verify
 ```
 
-98 test cases:
+101 test cases:
 - **Unit tests** for the booking rules (every invalid period is a parameterized case), the free-slot calculation (gaps, back-to-back and overlapping bookings, bookings outside opening hours), the occupancy math and the paging/sorting whitelist
-- **End-to-end integration tests** with MockMvc (HTTP → service → JPA → database): creation, conflicts and back-to-back bookings, 422 rules, 400 validation, cancellation permission, availability, paginated search, rescheduling, all-or-nothing weekly series, free-lab search, lab filters, the occupancy report, ETag/If-Match concurrency, correlation ids, metrics, actuator, the OpenAPI contract and the sample data
+- **End-to-end integration tests** with MockMvc (HTTP → service → JPA → database): creation, conflicts and back-to-back bookings, 422 rules, 400 validation, cancellation permission, availability, paginated search, rescheduling, all-or-nothing weekly series, free-lab search, lab filters, the occupancy report, ETag/If-Match concurrency, correlation ids, metrics, actuator, the OpenAPI contract and the sample data (idempotent across restarts, refilled weeks later, skipping slots already taken)
 - **Concurrency tests** without the per-test rollback: 8 threads book the same slot at the same instant and exactly one wins (pessimistic lock + exclusion constraint on PostgreSQL), while different slots don't block each other
 
 Locally the tests use H2 in PostgreSQL mode. On GitHub Actions the same classes run against a **real PostgreSQL 18** service container, including the exclusion constraint; the Surefire reports are uploaded as a build artifact, and a second job builds the Docker image. Dependabot keeps Maven dependencies, GitHub Actions and the Docker base images up to date.

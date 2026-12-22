@@ -54,6 +54,16 @@ public interface ReservationRepository extends JpaRepository<Reservation, Long>,
             """)
     List<Reservation> findAllStartingBetween(LocalDateTime from, LocalDateTime to);
 
+    /** Se já existe uma reserva (qualquer status) da pessoa no laboratório e horário; usado pelos dados de demo. */
+    @Query("""
+            select count(r) > 0 from Reservation r
+             where r.laboratory.id = :laboratoryId
+               and r.startsAt = :startsAt
+               and r.requesterEmail = :requesterEmail
+            """)
+    boolean existsByLaboratoryIdAndStartsAtAndRequesterEmail(Long laboratoryId, LocalDateTime startsAt,
+                                                            String requesterEmail);
+
     @EntityGraph(attributePaths = "laboratory")
     List<Reservation> findBySeriesIdOrderByStartsAt(UUID seriesId);
 
