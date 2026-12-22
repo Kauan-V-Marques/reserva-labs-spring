@@ -6,6 +6,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 
 public final class LaboratoryDtos {
@@ -25,11 +26,13 @@ public final class LaboratoryDtos {
 
     public record LaboratoryResponse(
             Long id, String code, String name, String building, int capacity,
-            LocalTime opensAt, LocalTime closesAt, boolean active) {
+            LocalTime opensAt, LocalTime closesAt, boolean active, long version, LocalDateTime createdAt,
+            LocalDateTime updatedAt) {
 
         public static LaboratoryResponse from(Laboratory lab) {
             return new LaboratoryResponse(lab.getId(), lab.getCode(), lab.getName(), lab.getBuilding(),
-                    lab.getCapacity(), lab.getOpensAt(), lab.getClosesAt(), lab.isActive());
+                    lab.getCapacity(), lab.getOpensAt(), lab.getClosesAt(), lab.isActive(), lab.getVersion(),
+                    lab.getCreatedAt(), lab.getUpdatedAt());
         }
     }
 }

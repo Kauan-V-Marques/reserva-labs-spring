@@ -6,6 +6,8 @@ import br.dev.kauan.reservalabs.common.Exceptions.BusinessRuleException;
 import br.dev.kauan.reservalabs.common.Exceptions.ConflictException;
 import br.dev.kauan.reservalabs.common.Exceptions.ForbiddenException;
 import br.dev.kauan.reservalabs.common.Exceptions.NotFoundException;
+import br.dev.kauan.reservalabs.common.Exceptions.PreconditionFailedException;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -14,6 +16,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -49,6 +52,17 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return problem(HttpStatus.FORBIDDEN, "Forbidden", ex);
     }
 
+    @ExceptionHandler(PreconditionFailedException.class)
+    ProblemDetail preconditionFailed(PreconditionFailedException ex) {
+        return problem(HttpStatus.PRECONDITION_FAILED, "Precondition failed", ex);
+    }
+
+    /** Duas transações alteraram a mesma linha ao mesmo tempo (@Version): a segunda perde e recebe 409. */
+    @ExceptionHandler(ObjectOptimisticLockingFailureException.class)
+    ProblemDetail optimisticLock(ObjectOptimisticLockingFailureException ex) {
+        return problem(HttpStatus.CONFLICT, "Conflict", "The resource was changed at the same time by another request. Try again.");
+    }
+
     /** Última barreira: a constraint do banco recusou (ex.: sobreposição em requisições simultâneas). */
     @ExceptionHandler(DataIntegrityViolationException.class)
     ProblemDetail integrity(DataIntegrityViolationException ex) {
@@ -67,6 +81,17 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return ResponseEntity.badRequest().body(body);
     }
 
+    /** Erros tratados pela classe base (JSON malformado, parâmetro faltando, tipo errado...) também levam o correlationId. */
+    @Override
+    protected ResponseEntity<Object> handleExceptionInternal(
+            Exception ex, Object body, HttpHeaders headers, HttpStatusCode statusCode, WebRequest request) {
+        ResponseEntity<Object> response = super.handleExceptionInternal(ex, body, headers, statusCode, request);
+        if (response != null && response.getBody() instanceof ProblemDetail problem) {
+            enrich(problem);
+        }
+        return response;
+    }
+
     private static ProblemDetail problem(HttpStatus status, String title, ApiException ex) {
         ProblemDetail problem = problem(status, title, ex.getMessage());
         ex.getProperties().forEach(problem::setProperty);
@@ -76,6 +101,16 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     private static ProblemDetail problem(HttpStatus status, String title, String detail) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
         problem.setTitle(title);
+        return enrich(problem);
+    }
+
+    /** Campos comuns a todos os erros: quando aconteceu e o correlation id para achar a requisição nos logs. */
+    private static ProblemDetail enrich(ProblemDetail problem) {
+        problem.setProperty("timestamp", Instant.now().toString());
+        String correlationId = CorrelationIdFilter.current();
+        if (correlationId != null) {
+            problem.setProperty("correlationId", correlationId);
+        }
         return problem;
     }
 }

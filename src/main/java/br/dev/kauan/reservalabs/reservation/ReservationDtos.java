@@ -76,14 +76,15 @@ public final class ReservationDtos {
     public record ReservationResponse(
             Long id, LabSummary laboratory, String requesterName, String requesterEmail, String purpose,
             int attendees, LocalDateTime startsAt, LocalDateTime endsAt, Reservation.Status status,
-            LocalDateTime createdAt, LocalDateTime cancelledAt, UUID seriesId) {
+            LocalDateTime createdAt, LocalDateTime cancelledAt, UUID seriesId, long version,
+            LocalDateTime updatedAt) {
 
         public static ReservationResponse from(Reservation r) {
             var lab = r.getLaboratory();
             return new ReservationResponse(r.getId(), new LabSummary(lab.getId(), lab.getCode(), lab.getName()),
                     r.getRequesterName(), r.getRequesterEmail(), r.getPurpose(), r.getAttendees(),
                     r.getStartsAt(), r.getEndsAt(), r.getStatus(), r.getCreatedAt(), r.getCancelledAt(),
-                    r.getSeriesId());
+                    r.getSeriesId(), r.getVersion(), r.getUpdatedAt());
         }
     }
 

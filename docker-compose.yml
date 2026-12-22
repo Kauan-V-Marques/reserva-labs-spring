@@ -16,6 +16,8 @@ services:
     build: .
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/reservas
+      # demo: fictitious bookings for the next days; add json-logs for structured (ECS) logs
+      SPRING_PROFILES_ACTIVE: demo
     ports:
       - "8080:8080"
     depends_on:

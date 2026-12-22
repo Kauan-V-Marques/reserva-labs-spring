@@ -2,14 +2,21 @@ package br.dev.kauan.reservalabs.lab;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EntityListeners;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
+import org.springframework.data.annotation.CreatedDate;
+import org.springframework.data.annotation.LastModifiedDate;
+import org.springframework.data.jpa.domain.support.AuditingEntityListener;
 
 @Entity
 @Table(name = "laboratories")
+@EntityListeners(AuditingEntityListener.class)
 public class Laboratory {
 
     @Id
@@ -36,6 +43,18 @@ public class Laboratory {
 
     @Column(nullable = false)
     private boolean active = true;
+
+    /** Concorrência otimista: sobe a cada alteração e vira o ETag do laboratório. */
+    @Version
+    private long version;
+
+    @CreatedDate
+    @Column(nullable = false, updatable = false)
+    private LocalDateTime createdAt;
+
+    @LastModifiedDate
+    @Column(nullable = false)
+    private LocalDateTime updatedAt;
 
     protected Laboratory() {
         // exigido pelo JPA
@@ -86,5 +105,17 @@ public class Laboratory {
 
     public boolean isActive() {
         return active;
+    }
+
+    public long getVersion() {
+        return version;
+    }
+
+    public LocalDateTime getCreatedAt() {
+        return createdAt;
+    }
+
+    public LocalDateTime getUpdatedAt() {
+        return updatedAt;
     }
 }

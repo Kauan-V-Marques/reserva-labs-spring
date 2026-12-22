@@ -26,6 +26,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.IntStream;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
@@ -34,6 +36,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class ReservationService {
+
+    private static final Logger log = LoggerFactory.getLogger(ReservationService.class);
 
     static final int MAX_PAGE_SIZE = 100;
 
@@ -47,11 +51,14 @@ public class ReservationService {
     private final ReservationRepository reservations;
     private final LaboratoryRepository laboratories;
     private final Clock clock;
+    private final BookingMetrics metrics;
 
-    public ReservationService(ReservationRepository reservations, LaboratoryRepository laboratories, Clock clock) {
+    public ReservationService(ReservationRepository reservations, LaboratoryRepository laboratories, Clock clock,
+                              BookingMetrics metrics) {
         this.reservations = reservations;
         this.laboratories = laboratories;
         this.clock = clock;
+        this.metrics = metrics;
     }
 
     @Transactional
@@ -63,12 +70,16 @@ public class ReservationService {
         ReservationRules.validate(lab, request.startsAt(), request.endsAt(), request.attendees(), now);
 
         if (reservations.existsConfirmedOverlap(lab.getId(), request.startsAt(), request.endsAt())) {
+            metrics.conflict("create");
             throw new ConflictException("Laboratory %s is already booked in this period.".formatted(lab.getCode()));
         }
 
         Reservation reservation = new Reservation(lab, request.requesterName().trim(), request.requesterEmail().trim(),
                 request.purpose().trim(), request.attendees(), request.startsAt(), request.endsAt(), now);
-        return ReservationResponse.from(reservations.saveAndFlush(reservation));
+        Reservation saved = reservations.saveAndFlush(reservation);
+        metrics.created("single", 1);
+        log.info("Reservation {} created for laboratory {} on {}", saved.getId(), lab.getCode(), saved.getStartsAt());
+        return ReservationResponse.from(saved);
     }
 
     /**
@@ -102,6 +113,7 @@ public class ReservationService {
                 .map(o -> o.startsAt().toLocalDate().toString())
                 .toList();
         if (!conflicting.isEmpty()) {
+            metrics.conflict("series");
             throw new ConflictException("Laboratory %s is already booked on some dates of the series."
                     .formatted(lab.getCode()), Map.of("conflictingDates", conflicting));
         }
@@ -111,6 +123,8 @@ public class ReservationService {
                 .map(o -> new Reservation(lab, request.requesterName().trim(), request.requesterEmail().trim(),
                         request.purpose().trim(), request.attendees(), o.startsAt(), o.endsAt(), now).inSeries(seriesId))
                 .toList());
+        metrics.created("series", created.size());
+        log.info("Series {} created with {} reservations for laboratory {}", seriesId, created.size(), lab.getCode());
         return SeriesResponse.from(seriesId, created);
     }
 
@@ -132,6 +146,8 @@ public class ReservationService {
             throw new BusinessRuleException("No occurrence of this series can be cancelled anymore.");
         }
         changeable.forEach(r -> r.cancel(now));
+        reservations.flush();
+        metrics.cancelled(changeable.size());
         return SeriesResponse.from(seriesId, series);
     }
 
@@ -169,6 +185,8 @@ public class ReservationService {
             throw new ForbiddenException("Only the person who made the reservation can cancel it.");
         }
         reservation.cancel(LocalDateTime.now(clock));
+        reservations.flush();
+        metrics.cancelled(1);
         return ReservationResponse.from(reservation);
     }
 
@@ -189,11 +207,13 @@ public class ReservationService {
         int attendees = request.attendees() == null ? reservation.getAttendees() : request.attendees();
         ReservationRules.validate(lab, request.startsAt(), request.endsAt(), attendees, now);
         if (reservations.existsConfirmedOverlapExcluding(lab.getId(), request.startsAt(), request.endsAt(), id)) {
+            metrics.conflict("reschedule");
             throw new ConflictException("Laboratory %s is already booked in this period.".formatted(lab.getCode()));
         }
 
         reservation.reschedule(request.startsAt(), request.endsAt(), attendees, now);
         reservations.flush();
+        metrics.rescheduled();
         return ReservationResponse.from(reservation);
     }
 

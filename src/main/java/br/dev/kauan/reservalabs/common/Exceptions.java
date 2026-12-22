@@ -64,6 +64,13 @@ public final class Exceptions {
         }
     }
 
+    /** A versão enviada em If-Match não é mais a atual (412). */
+    public static class PreconditionFailedException extends ApiException {
+        public PreconditionFailedException(String message, long currentVersion) {
+            super(message, Map.of("currentVersion", currentVersion));
+        }
+    }
+
     /** Usuário sem permissão para a operação (403). */
     public static class ForbiddenException extends ApiException {
         public ForbiddenException(String message) {

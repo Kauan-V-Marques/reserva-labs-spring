@@ -92,5 +92,32 @@ Content-Type: application/json
 
 { "requesterEmail": "kauan@example.com" }
 
-### Health check
+### Lab with its ETag (version)
+GET http://localhost:8080/api/labs/2
+
+### Update only if nobody changed it since the GET above (412 otherwise)
+PUT http://localhost:8080/api/labs/2
+Content-Type: application/json
+If-Match: "0"
+
+{
+  "code": "ROB-01",
+  "name": "Laboratorio de Robotica",
+  "building": "Bloco A",
+  "capacity": 18,
+  "opensAt": "08:00",
+  "closesAt": "22:00"
+}
+
+### Health check (with database details)
 GET http://localhost:8080/actuator/health
+X-Correlation-Id: manual-check-1
+
+### Booking rules in force
+GET http://localhost:8080/actuator/info
+
+### Business metric: reservations created
+GET http://localhost:8080/actuator/metrics/reservations.created
+
+### OpenAPI contract
+GET http://localhost:8080/v3/api-docs

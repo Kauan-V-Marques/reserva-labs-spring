@@ -8,6 +8,8 @@ import br.dev.kauan.reservalabs.reservation.ReservationDtos.RescheduleRequest;
 import br.dev.kauan.reservalabs.reservation.ReservationDtos.SeriesRequest;
 import br.dev.kauan.reservalabs.reservation.ReservationDtos.SeriesResponse;
 import br.dev.kauan.reservalabs.reservation.ReservationService.ReservationSearch;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import java.net.URI;
 import java.time.LocalDate;
@@ -25,6 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/reservations")
+@Tag(name = "Reservations", description = "Bookings, rescheduling, cancellation and weekly series")
 public class ReservationController {
 
     private final ReservationService service;
@@ -33,6 +36,7 @@ public class ReservationController {
         this.service = service;
     }
 
+    @Operation(summary = "Book a lab", description = "422 when a booking rule is broken, 409 when the slot is taken.")
     @PostMapping
     public ResponseEntity<ReservationResponse> create(@Valid @RequestBody ReservationRequest request) {
         ReservationResponse created = service.create(request);
@@ -44,6 +48,9 @@ public class ReservationController {
         return service.get(id);
     }
 
+    @Operation(summary = "Search bookings",
+            description = "Optional filters; page starts at 0, size up to 100, sort by startsAt, createdAt, laboratory "
+                    + "or requesterName followed by ',asc' or ',desc'.")
     @GetMapping
     public PageResponse<ReservationResponse> search(
             @RequestParam(required = false) Long laboratoryId,
@@ -63,11 +70,15 @@ public class ReservationController {
         return service.cancel(id, request.requesterEmail());
     }
 
+    @Operation(summary = "Reschedule a booking (only the requester, before it starts)")
     @PutMapping("/{id}/period")
     public ReservationResponse reschedule(@PathVariable Long id, @Valid @RequestBody RescheduleRequest request) {
         return service.reschedule(id, request);
     }
 
+    @Operation(summary = "Book the same slot every week, all or nothing",
+            description = "422 lists the dates that break a rule (occurrences), 409 lists the dates already taken "
+                    + "(conflictingDates); nothing is saved in either case.")
     @PostMapping("/series")
     public ResponseEntity<SeriesResponse> createSeries(@Valid @RequestBody SeriesRequest request) {
         SeriesResponse created = service.createSeries(request);

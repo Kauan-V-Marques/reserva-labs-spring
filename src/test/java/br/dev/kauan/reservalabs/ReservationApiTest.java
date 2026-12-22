@@ -14,6 +14,11 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import br.dev.kauan.reservalabs.demo.SampleDataLoader;
+import br.dev.kauan.reservalabs.lab.LaboratoryRepository;
+import br.dev.kauan.reservalabs.reservation.BookingMetrics;
+import br.dev.kauan.reservalabs.reservation.ReservationRepository;
+import br.dev.kauan.reservalabs.reservation.ReservationService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -52,6 +57,21 @@ class ReservationApiTest {
     @Autowired
     MockMvc mvc;
 
+    @Autowired
+    BookingMetrics metrics;
+
+    @Autowired
+    ReservationService service;
+
+    @Autowired
+    ReservationRepository reservationRepository;
+
+    @Autowired
+    LaboratoryRepository laboratoryRepository;
+
+    @Autowired
+    Clock clock;
+
     long labId;
 
     @BeforeEach
@@ -85,7 +105,9 @@ class ReservationApiTest {
                 .andExpect(header().string("Location", org.hamcrest.Matchers.startsWith("/api/reservations/")))
                 .andExpect(jsonPath("$.status").value("CONFIRMED"))
                 .andExpect(jsonPath("$.laboratory.code").value("TST-01"))
-                .andExpect(jsonPath("$.createdAt").value("2026-11-16T08:00:00"));
+                .andExpect(jsonPath("$.createdAt").value("2026-11-16T08:00:00"))
+                .andExpect(jsonPath("$.updatedAt").value("2026-11-16T08:00:00"))
+                .andExpect(jsonPath("$.version").value(0));
     }
 
     @Test
@@ -408,6 +430,125 @@ class ReservationApiTest {
                 .andExpect(status().isBadRequest());
         mvc.perform(get("/api/reports/occupancy").param("from", "2026-11-01"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void labUpdatesUseEtagsForOptimisticConcurrency() throws Exception {
+        String etag = mvc.perform(get("/api/labs/{id}", labId))
+                .andExpect(status().isOk())
+                .andExpect(header().string("ETag", "\"0\""))
+                .andExpect(jsonPath("$.createdAt").value("2026-11-16T08:00:00"))
+                .andReturn().getResponse().getHeader("ETag");
+
+        updateLab(etag, 25).andExpect(status().isOk())
+                .andExpect(header().string("ETag", "\"1\""))
+                .andExpect(jsonPath("$.version").value(1))
+                .andExpect(jsonPath("$.capacity").value(25));
+
+        // outra pessoa ainda com a versão 0: não sobrescreve a alteração anterior
+        updateLab(etag, 30).andExpect(status().isPreconditionFailed())
+                .andExpect(jsonPath("$.currentVersion").value(1));
+        updateLab("\"abc\"", 30).andExpect(status().isBadRequest());
+
+        mvc.perform(get("/api/labs/{id}", labId).header("If-None-Match", "\"1\""))
+                .andExpect(status().isNotModified());
+        mvc.perform(get("/api/labs/{id}", labId))
+                .andExpect(jsonPath("$.capacity").value(25));
+    }
+
+    @Test
+    void cancellingBumpsTheReservationVersion() throws Exception {
+        long id = idOf(reserve("2026-11-18T09:00", "2026-11-18T10:00", 8, "dono@facens.br"));
+
+        mvc.perform(post("/api/reservations/{id}/cancel", id).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"requesterEmail\": \"dono@facens.br\"}"))
+                .andExpect(jsonPath("$.version").value(1))
+                .andExpect(jsonPath("$.updatedAt").value("2026-11-16T08:00:00"));
+    }
+
+    @Test
+    void correlationIdIsEchoedAndAddedToProblemDetails() throws Exception {
+        mvc.perform(get("/api/reservations/999999").header("X-Correlation-Id", "order-sync-42"))
+                .andExpect(status().isNotFound())
+                .andExpect(header().string("X-Correlation-Id", "order-sync-42"))
+                .andExpect(jsonPath("$.correlationId").value("order-sync-42"))
+                .andExpect(jsonPath("$.timestamp").exists());
+
+        // erros tratados pela classe base (JSON malformado) também levam o correlation id
+        mvc.perform(post("/api/reservations").header("X-Correlation-Id", "bad-json-1")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"laboratoryId\": "))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.correlationId").value("bad-json-1"));
+
+        mvc.perform(get("/api/labs").header("X-Correlation-Id", "bad id with spaces"))
+                .andExpect(header().string("X-Correlation-Id",
+                        org.hamcrest.Matchers.matchesPattern("[0-9a-f-]{36}")));
+    }
+
+    @Test
+    void bookingMetricsCountCreationsConflictsAndCancellations() throws Exception {
+        double created = counter("reservations.created", "kind", "single");
+        double conflicts = counter("reservations.conflicts", "operation", "create");
+        double cancelled = counter("reservations.cancelled", null, null);
+
+        long id = idOf(reserve("2026-11-19T09:00", "2026-11-19T10:00", 5, "ana@facens.br"));
+        reserve("2026-11-19T09:30", "2026-11-19T10:30").andExpect(status().isConflict());
+        mvc.perform(post("/api/reservations/{id}/cancel", id).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"requesterEmail\": \"ana@facens.br\"}"))
+                .andExpect(status().isOk());
+
+        org.assertj.core.api.Assertions.assertThat(counter("reservations.created", "kind", "single")).isEqualTo(created + 1);
+        org.assertj.core.api.Assertions.assertThat(counter("reservations.conflicts", "operation", "create")).isEqualTo(conflicts + 1);
+        org.assertj.core.api.Assertions.assertThat(counter("reservations.cancelled", null, null)).isEqualTo(cancelled + 1);
+    }
+
+    @Test
+    void actuatorAndOpenApiDescribeTheService() throws Exception {
+        mvc.perform(get("/actuator/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"))
+                .andExpect(jsonPath("$.components.db.status").value("UP"));
+        mvc.perform(get("/actuator/info"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.bookingRules.slotMinutes").value(15))
+                .andExpect(jsonPath("$.bookingRules.maxDaysAhead").value(60))
+                .andExpect(jsonPath("$.app.name").value("Lab Booking API"));
+        mvc.perform(get("/v3/api-docs"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.info.title").value("Lab Booking API"))
+                .andExpect(jsonPath("$.paths['/api/reservations/series'].post").exists())
+                .andExpect(jsonPath("$.paths['/api/reports/occupancy'].get").exists());
+    }
+
+    @Test
+    void sampleDataLoaderCreatesAWeekOfBookingsThroughTheRules() throws Exception {
+        SampleDataLoader loader = new SampleDataLoader(service, reservationRepository, laboratoryRepository, clock);
+
+        org.assertj.core.api.Assertions.assertThat(loader.load()).isEqualTo(17);
+        org.assertj.core.api.Assertions.assertThat(loader.load()).isZero();
+
+        mvc.perform(get("/api/reservations").param("email", "robotics.team@example.com"))
+                .andExpect(jsonPath("$.totalElements").value(5))
+                .andExpect(jsonPath("$.content[0].startsAt").value("2026-11-17T14:00:00"));
+        mvc.perform(get("/api/reservations").param("email", "ana.souza@example.com"))
+                .andExpect(jsonPath("$.totalElements").value(6))
+                .andExpect(jsonPath("$.content[0].seriesId").exists());
+        mvc.perform(get("/api/reservations").param("status", "CANCELLED"))
+                .andExpect(jsonPath("$.totalElements").value(1));
+    }
+
+    private ResultActions updateLab(String ifMatch, int capacity) throws Exception {
+        return mvc.perform(put("/api/labs/{id}", labId).header("If-Match", ifMatch)
+                .contentType(MediaType.APPLICATION_JSON).content("""
+                        {"code": "TST-01", "name": "Lab de Testes", "building": "Bloco T",
+                         "capacity": %d, "opensAt": "08:00", "closesAt": "18:00"}
+                        """.formatted(capacity)));
+    }
+
+    private double counter(String name, String tagKey, String tagValue) {
+        var search = metrics.registry().find(name);
+        var counter = (tagKey == null ? search : search.tag(tagKey, tagValue)).counter();
+        return counter == null ? 0 : counter.count();
     }
 
     private ResultActions reschedule(long id, String email, String start, String end) throws Exception {

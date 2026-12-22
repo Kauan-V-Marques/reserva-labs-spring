@@ -4,6 +4,7 @@ import br.dev.kauan.reservalabs.common.Exceptions.BusinessRuleException;
 import br.dev.kauan.reservalabs.lab.Laboratory;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EntityListeners;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
@@ -13,11 +14,15 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import java.time.LocalDateTime;
 import java.util.UUID;
+import org.springframework.data.annotation.LastModifiedDate;
+import org.springframework.data.jpa.domain.support.AuditingEntityListener;
 
 @Entity
 @Table(name = "reservations")
+@EntityListeners(AuditingEntityListener.class)
 public class Reservation {
 
     public enum Status { CONFIRMED, CANCELLED }
@@ -59,6 +64,14 @@ public class Reservation {
 
     /** Reservas criadas juntas como uma série semanal compartilham este identificador. */
     private UUID seriesId;
+
+    /** Evita que um cancelamento e uma remarcação simultâneos se sobrescrevam. */
+    @Version
+    private long version;
+
+    @LastModifiedDate
+    @Column(nullable = false)
+    private LocalDateTime updatedAt;
 
     protected Reservation() {
         // exigido pelo JPA
@@ -164,5 +177,13 @@ public class Reservation {
 
     public UUID getSeriesId() {
         return seriesId;
+    }
+
+    public long getVersion() {
+        return version;
+    }
+
+    public LocalDateTime getUpdatedAt() {
+        return updatedAt;
     }
 }

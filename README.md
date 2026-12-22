@@ -44,6 +44,10 @@ ALTER TABLE reservations
 
 If the constraint ever fires, the API answers `409 Conflict` instead of a 500.
 
+### Optimistic concurrency for edits
+
+Labs and bookings carry a `version` column (JPA `@Version`). `GET /api/labs/{id}` returns it as an `ETag`; sending it back in `If-Match` on `PUT` makes the update fail with **412 Precondition Failed** (and the current version) if someone else saved in between, instead of silently overwriting their change. `If-None-Match` returns **304** when nothing changed. A cancellation racing a reschedule of the same booking ends in 409 for the loser.
+
 ### Booking flow
 
 ```mermaid
@@ -100,6 +104,8 @@ flowchart LR
 | Framework | Spring Boot 4.1 (Web MVC, Data JPA, Validation, Actuator) |
 | Database | PostgreSQL 18, schema versioned with Flyway (`ddl-auto=validate`) |
 | Tests | JUnit 5, AssertJ, MockMvc; H2 (PostgreSQL mode) locally, real PostgreSQL in CI |
+| API docs | OpenAPI 3 with springdoc (`/v3/api-docs`, Swagger UI at `/swagger-ui.html`) |
+| Observability | Actuator health (with liveness/readiness probes), info, Micrometer metrics (`/actuator/prometheus`), correlation ids and structured ECS logs |
 | Infra | Docker multi-stage build (non-root user), Docker Compose, GitHub Actions, Dependabot |
 
 Other implementation details:
@@ -108,6 +114,7 @@ Other implementation details:
 - Occupancy math (clipping to opening hours, spreading minutes over clock hours, percentages) lives in a pure `OccupancyCalculator`
 - `db/migration/common` holds portable scripts and `db/migration/{vendor}` the PostgreSQL-only ones (the exclusion constraint), so the same migrations run on H2 and PostgreSQL
 - `spring.jpa.open-in-view=false`: all database access happens inside service transactions
+- `createdAt`/`updatedAt` come from Spring Data JPA auditing wired to the same injectable `Clock`
 
 ## Data model
 
@@ -124,6 +131,9 @@ erDiagram
         time opens_at
         time closes_at "CHECK > opens_at"
         boolean active
+        bigint version "optimistic lock (ETag)"
+        timestamp created_at
+        timestamp updated_at
     }
     reservations {
         bigint id PK
@@ -138,6 +148,8 @@ erDiagram
         timestamp created_at
         timestamp cancelled_at
         uuid series_id "weekly series, indexed"
+        bigint version "optimistic lock"
+        timestamp updated_at
     }
 ```
 
@@ -161,7 +173,10 @@ Five sample labs are created by the `V2__sample_laboratories.sql` migration.
 | GET | `/api/reservations/series/{seriesId}` | Bookings of a series |
 | POST | `/api/reservations/series/{seriesId}/cancel` | Cancel the remaining bookings of a series |
 | GET | `/api/reports/occupancy?from=&to=&laboratoryId=` | Occupancy per lab, hour of day and weekday |
-| GET | `/actuator/health` | Health check |
+| GET | `/actuator/health`, `/actuator/health/liveness`, `/actuator/health/readiness` | Health with database details and probes |
+| GET | `/actuator/info` | App info and the booking rules in force |
+| GET | `/actuator/metrics`, `/actuator/prometheus` | Metrics, including `reservations.created`, `reservations.conflicts`, `reservations.cancelled`, `reservations.rescheduled` |
+| GET | `/v3/api-docs`, `/swagger-ui.html` | OpenAPI contract and Swagger UI |
 
 Making a booking:
 
@@ -249,13 +264,14 @@ If one of the dates is already taken, nothing is created:
 
 ## Error responses
 
-Errors follow **Problem Details (RFC 9457)**:
+Errors follow **Problem Details (RFC 9457)**, always with a `timestamp` and the request's `correlationId`:
 
 | Status | When |
 |---|---|
 | 400 | Invalid fields (listed one by one in the `errors` property), malformed JSON, bad query parameters, unsupported sort or page size |
 | 403 | Someone other than the requester tries to cancel |
 | 404 | Lab or booking not found |
+| 412 | `If-Match` has an old version of the lab (`currentVersion` tells the current one) |
 | 409 | Time slot already booked (for a series, the dates are in `conflictingDates`), or duplicated lab code |
 | 422 | A business rule was violated (hours, duration, capacity, booking window...); for a series, `occurrences` maps each failing date to its reason |
 
@@ -277,7 +293,14 @@ Errors follow **Problem Details (RFC 9457)**:
 docker compose up --build
 ```
 
-The API starts at http://localhost:8080 with 5 sample labs.
+The API starts at http://localhost:8080 with 5 sample labs and, through the `demo` profile, a week of fictitious bookings (daily robotics practice, a weekly class series, workshops and a cancellation) created by the booking service itself, so every rule applies. Swagger UI is at http://localhost:8080/swagger-ui.html.
+
+### Observability
+
+- every request gets an `X-Correlation-Id` (taken from the request when it is safe, generated otherwise), returned in the response, written to the MDC of every log line and added to error responses
+- one log line per request with method, path, status and duration; the `json-logs` profile switches the console to structured **ECS JSON** (`SPRING_PROFILES_ACTIVE=demo,json-logs`)
+- business counters in Micrometer, scraped from `/actuator/prometheus`
+- `/actuator/health/liveness` and `/actuator/health/readiness` for container orchestrators
 
 **With Maven** (using the PostgreSQL from Compose):
 
@@ -294,9 +317,10 @@ Configuration is overridable with the usual Spring environment variables (`SPRIN
 ./mvnw verify
 ```
 
-69 test cases:
+98 test cases:
 - **Unit tests** for the booking rules (every invalid period is a parameterized case), the free-slot calculation (gaps, back-to-back and overlapping bookings, bookings outside opening hours), the occupancy math and the paging/sorting whitelist
-- **End-to-end integration tests** with MockMvc (HTTP → service → JPA → database): creation, conflicts and back-to-back bookings, 422 rules, 400 validation, cancellation permission, availability, paginated search, rescheduling, all-or-nothing weekly series, free-lab search, lab filters and the occupancy report
+- **End-to-end integration tests** with MockMvc (HTTP → service → JPA → database): creation, conflicts and back-to-back bookings, 422 rules, 400 validation, cancellation permission, availability, paginated search, rescheduling, all-or-nothing weekly series, free-lab search, lab filters, the occupancy report, ETag/If-Match concurrency, correlation ids, metrics, actuator, the OpenAPI contract and the sample data
+- **Concurrency tests** without the per-test rollback: 8 threads book the same slot at the same instant and exactly one wins (pessimistic lock + exclusion constraint on PostgreSQL), while different slots don't block each other
 
 Locally the tests use H2 in PostgreSQL mode. On GitHub Actions the same classes run against a **real PostgreSQL 18** service container, including the exclusion constraint; the Surefire reports are uploaded as a build artifact, and a second job builds the Docker image. Dependabot keeps Maven dependencies, GitHub Actions and the Docker base images up to date.
 
@@ -304,14 +328,15 @@ Locally the tests use H2 in PostgreSQL mode. On GitHub Actions the same classes 
 
 ```text
 src/main/java/br/dev/kauan/reservalabs
-├── common/        Clock configuration, business exceptions, Problem Details handler
+├── common/        Clock and auditing config, exceptions, Problem Details handler, ETags, correlation id filter, OpenAPI
+├── demo/          Sample bookings for the demo profile
 ├── lab/           Laboratory entity, repository (pessimistic lock, free-lab query), DTOs and controller
 ├── reservation/   Reservation entity, rules, availability calculator, service, repository, controller
 └── report/        Occupancy report (pure calculator, service, controller)
 src/main/resources
 ├── application.properties
 └── db/migration/
-    ├── common/       V1 tables, V2 sample labs, V4 weekly series and report indexes
+    ├── common/       V1 tables, V2 sample labs, V4 weekly series and report indexes, V5 versions and audit columns
     └── postgresql/   V3 exclusion constraint (PostgreSQL only)
 src/test/java/...  Unit tests (rules, availability, occupancy, paging) and MockMvc integration tests
 ```
