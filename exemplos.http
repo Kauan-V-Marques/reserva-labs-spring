@@ -1,8 +1,12 @@
+# Bookings must start in the future and at most 60 days ahead, so the examples use tomorrow's date.
+# VS Code REST Client computes it automatically; in IntelliJ, replace the value with a date in the next 60 days.
+@day = {{$datetime "YYYY-MM-DD" 1 d}}
+
 ### Registered labs
 GET http://localhost:8080/api/labs
 
 ### Free slots of the Robotics Lab on a given date
-GET http://localhost:8080/api/labs/2/availability?date=2026-11-20
+GET http://localhost:8080/api/labs/2/availability?date={{day}}
 
 ### Make a booking
 POST http://localhost:8080/api/reservations
@@ -14,8 +18,8 @@ Content-Type: application/json
   "requesterEmail": "kauan@example.com",
   "purpose": "Sumo robot tests",
   "attendees": 6,
-  "startsAt": "2026-11-20T14:00",
-  "endsAt": "2026-11-20T16:00"
+  "startsAt": "{{day}}T14:00",
+  "endsAt": "{{day}}T16:00"
 }
 
 ### Overlapping booking -> 409 Conflict
@@ -28,8 +32,8 @@ Content-Type: application/json
   "requesterEmail": "student@example.com",
   "purpose": "Group study",
   "attendees": 4,
-  "startsAt": "2026-11-20T15:00",
-  "endsAt": "2026-11-20T16:30"
+  "startsAt": "{{day}}T15:00",
+  "endsAt": "{{day}}T16:30"
 }
 
 ### Outside opening hours -> 422 Business rule violated
@@ -42,15 +46,15 @@ Content-Type: application/json
   "requesterEmail": "kauan@example.com",
   "purpose": "Machining practice",
   "attendees": 4,
-  "startsAt": "2026-11-20T16:30",
-  "endsAt": "2026-11-20T18:00"
+  "startsAt": "{{day}}T16:30",
+  "endsAt": "{{day}}T18:00"
 }
 
 ### My bookings
 GET http://localhost:8080/api/reservations?email=kauan@example.com
 
 ### Confirmed bookings of a lab on a day
-GET http://localhost:8080/api/reservations?laboratoryId=2&date=2026-11-20&status=CONFIRMED
+GET http://localhost:8080/api/reservations?laboratoryId=2&date={{day}}&status=CONFIRMED
 
 ### Cancel (only the requester can)
 POST http://localhost:8080/api/reservations/1/cancel

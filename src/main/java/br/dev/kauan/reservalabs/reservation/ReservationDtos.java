@@ -53,6 +53,6 @@ public final class ReservationDtos {
 
     public record AvailabilityResponse(
             LabSummary laboratory, LocalDate date, LocalTime opensAt, LocalTime closesAt,
-            List<Slot> reserved, List<Slot> free) {
+            boolean acceptingReservations, List<Slot> reserved, List<Slot> free) {
     }
 }

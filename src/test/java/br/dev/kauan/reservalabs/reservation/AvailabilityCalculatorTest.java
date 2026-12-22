@@ -60,4 +60,21 @@ class AvailabilityCalculatorTest {
         assertThat(AvailabilityCalculator.freeSlots(OPENS, CLOSES, busy))
                 .containsExactly(range("08:00", "17:00"));
     }
+
+    @Test
+    void notBeforeTrimsAndDropsSlotsThatAlreadyStarted() {
+        var free = List.of(range("08:00", "09:00"), range("10:00", "12:00"), range("13:00", "18:00"));
+
+        assertThat(AvailabilityCalculator.notBefore(free, LocalTime.of(10, 30))).containsExactly(
+                range("10:30", "12:00"),
+                range("13:00", "18:00"));
+    }
+
+    @Test
+    void notBeforeKeepsEverythingWhenEarliestIsBeforeTheFirstSlot() {
+        var free = List.of(range("08:00", "09:00"));
+
+        assertThat(AvailabilityCalculator.notBefore(free, LocalTime.MIN)).containsExactly(range("08:00", "09:00"));
+        assertThat(AvailabilityCalculator.notBefore(free, LocalTime.of(9, 0))).isEmpty();
+    }
 }

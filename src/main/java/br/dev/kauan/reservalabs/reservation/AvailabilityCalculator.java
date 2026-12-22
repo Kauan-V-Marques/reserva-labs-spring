@@ -35,6 +35,17 @@ public final class AvailabilityCalculator {
         return free;
     }
 
+    /**
+     * Recorta os horários livres para começarem no mínimo em {@code earliest}, descartando os que já acabaram.
+     * Usado para não oferecer horários que já passaram quando a consulta é para hoje.
+     */
+    public static List<TimeRange> notBefore(List<TimeRange> slots, LocalTime earliest) {
+        return slots.stream()
+                .filter(slot -> slot.end().isAfter(earliest))
+                .map(slot -> slot.start().isBefore(earliest) ? new TimeRange(earliest, slot.end()) : slot)
+                .toList();
+    }
+
     private static LocalTime max(LocalTime a, LocalTime b) {
         return a.isAfter(b) ? a : b;
     }

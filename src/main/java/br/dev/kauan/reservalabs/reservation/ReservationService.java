@@ -13,7 +13,9 @@ import br.dev.kauan.reservalabs.reservation.ReservationDtos.Slot;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
@@ -91,13 +93,37 @@ public class ReservationService {
                 .map(r -> new TimeRange(r.getStartsAt().toLocalTime(), r.getEndsAt().toLocalTime()))
                 .toList();
 
-        List<Slot> free = AvailabilityCalculator.freeSlots(lab.getOpensAt(), lab.getClosesAt(), busy).stream()
+        LocalDateTime now = LocalDateTime.now(clock);
+        Optional<LocalTime> bookableFrom = lab.isActive() ? earliestBookableStart(date, now) : Optional.empty();
+
+        List<Slot> free = bookableFrom
+                .map(earliest -> AvailabilityCalculator.notBefore(
+                        AvailabilityCalculator.freeSlots(lab.getOpensAt(), lab.getClosesAt(), busy), earliest))
+                .orElse(List.of())
+                .stream()
                 .filter(slot -> slot.minutes() >= ReservationRules.MIN_DURATION.toMinutes())
                 .map(Slot::from)
                 .toList();
 
         return new AvailabilityResponse(new LabSummary(lab.getId(), lab.getCode(), lab.getName()), date,
-                lab.getOpensAt(), lab.getClosesAt(), busy.stream().map(Slot::from).toList(), free);
+                lab.getOpensAt(), lab.getClosesAt(), lab.isActive(), busy.stream().map(Slot::from).toList(), free);
+    }
+
+    /**
+     * Primeiro horário em que ainda dá para começar uma reserva no dia: nenhum para dias passados ou além do
+     * limite de antecedência; para hoje, o próximo slot depois de agora (a reserva precisa começar no futuro).
+     */
+    static Optional<LocalTime> earliestBookableStart(LocalDate date, LocalDateTime now) {
+        LocalDate today = now.toLocalDate();
+        if (date.isBefore(today) || date.isAfter(today.plusDays(ReservationRules.MAX_DAYS_AHEAD))) {
+            return Optional.empty();
+        }
+        if (date.isAfter(today)) {
+            return Optional.of(LocalTime.MIN);
+        }
+        LocalDateTime nextSlot = now.withSecond(0).withNano(0)
+                .plusMinutes(ReservationRules.SLOT_MINUTES - now.getMinute() % ReservationRules.SLOT_MINUTES);
+        return nextSlot.toLocalDate().equals(today) ? Optional.of(nextSlot.toLocalTime()) : Optional.empty();
     }
 
     private Reservation find(Long id) {

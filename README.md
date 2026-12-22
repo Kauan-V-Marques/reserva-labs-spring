@@ -179,6 +179,7 @@ Availability of a day:
   "date": "2026-11-20",
   "opensAt": "08:00:00",
   "closesAt": "22:00:00",
+  "acceptingReservations": true,
   "reserved": [ { "start": "14:00:00", "end": "16:00:00", "minutes": 120 } ],
   "free": [
     { "start": "08:00:00", "end": "14:00:00", "minutes": 360 },
@@ -187,7 +188,7 @@ Availability of a day:
 }
 ```
 
-Free gaps shorter than the 30-minute minimum booking are not listed. More ready-to-run requests for VS Code (REST Client) or IntelliJ are in [`exemplos.http`](exemplos.http).
+Only slots that can still be booked are listed: gaps shorter than the 30-minute minimum, times that already passed (for today), past days, days beyond the 60-day booking window and inactive labs (`acceptingReservations: false`) return no free slots. More ready-to-run requests for VS Code (REST Client) or IntelliJ are in [`exemplos.http`](exemplos.http).
 
 ## Error responses
 

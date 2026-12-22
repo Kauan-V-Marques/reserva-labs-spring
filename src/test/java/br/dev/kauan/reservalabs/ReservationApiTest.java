@@ -3,6 +3,7 @@ package br.dev.kauan.reservalabs;
 import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -144,7 +145,49 @@ class ReservationApiTest {
                 .andExpect(jsonPath("$.free[0].start").value("08:00:00"))
                 .andExpect(jsonPath("$.free[0].end").value("10:00:00"))
                 .andExpect(jsonPath("$.free[1].start").value("13:00:00"))
-                .andExpect(jsonPath("$.free[1].minutes").value(300));
+                .andExpect(jsonPath("$.free[1].minutes").value(300))
+                .andExpect(jsonPath("$.acceptingReservations").value(true));
+    }
+
+    @Test
+    void availabilityForTodayOnlyOffersSlotsThatHaveNotStarted() throws Exception {
+        // "Agora" é 16/11/2026 08:00: o primeiro início aceito é 08:15
+        mvc.perform(get("/api/labs/{id}/availability", labId).param("date", "2026-11-16"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.free", hasSize(1)))
+                .andExpect(jsonPath("$.free[0].start").value("08:15:00"))
+                .andExpect(jsonPath("$.free[0].end").value("18:00:00"));
+
+        reserve("2026-11-16T08:00", "2026-11-16T09:00").andExpect(status().isUnprocessableContent());
+        reserve("2026-11-16T08:15", "2026-11-16T09:00").andExpect(status().isCreated());
+    }
+
+    @Test
+    void pastDaysAndDaysBeyondTheBookingWindowHaveNoFreeSlots() throws Exception {
+        mvc.perform(get("/api/labs/{id}/availability", labId).param("date", "2026-11-13"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.free", hasSize(0)));
+
+        mvc.perform(get("/api/labs/{id}/availability", labId).param("date", "2027-01-16"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.free", hasSize(0)));
+    }
+
+    @Test
+    void inactiveLaboratoryShowsNoFreeSlots() throws Exception {
+        mvc.perform(put("/api/labs/{id}", labId).contentType(MediaType.APPLICATION_JSON).content("""
+                        {"code": "TST-01", "name": "Lab de Testes", "building": "Bloco T",
+                         "capacity": 20, "opensAt": "08:00", "closesAt": "18:00", "active": false}
+                        """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.active").value(false));
+
+        mvc.perform(get("/api/labs/{id}/availability", labId).param("date", "2026-11-19"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.acceptingReservations").value(false))
+                .andExpect(jsonPath("$.free", hasSize(0)));
+
+        reserve("2026-11-19T10:00", "2026-11-19T11:00").andExpect(status().isUnprocessableContent());
     }
 
     @Test
