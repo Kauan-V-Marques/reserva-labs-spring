@@ -60,4 +60,13 @@ class ReservationRulesTest {
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessageContaining("not accepting reservations");
     }
+
+    @Test
+    void periodRulesDoNotDependOnTheLaboratory() {
+        assertThatCode(() -> ReservationRules.validatePeriod(at("2026-11-17T06:00"), at("2026-11-17T07:00"), NOW))
+                .doesNotThrowAnyException();
+        assertThatThrownBy(() -> ReservationRules.validatePeriod(at("2026-11-17T06:00"), at("2026-11-17T06:15"), NOW))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("between 30 minutes and 4 hours");
+    }
 }

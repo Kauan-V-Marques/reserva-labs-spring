@@ -14,6 +14,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.time.LocalDateTime;
+import java.util.UUID;
 
 @Entity
 @Table(name = "reservations")
@@ -56,6 +57,9 @@ public class Reservation {
 
     private LocalDateTime cancelledAt;
 
+    /** Reservas criadas juntas como uma série semanal compartilham este identificador. */
+    private UUID seriesId;
+
     protected Reservation() {
         // exigido pelo JPA
     }
@@ -72,6 +76,11 @@ public class Reservation {
         this.createdAt = createdAt;
     }
 
+    public Reservation inSeries(UUID seriesId) {
+        this.seriesId = seriesId;
+        return this;
+    }
+
     public void cancel(LocalDateTime now) {
         if (status == Status.CANCELLED) {
             throw new BusinessRuleException("Reservation is already cancelled.");
@@ -81,6 +90,28 @@ public class Reservation {
         }
         status = Status.CANCELLED;
         cancelledAt = now;
+    }
+
+    /** Ainda pode ser cancelada ou remarcada: confirmada e sem ter começado. */
+    public boolean isChangeable(LocalDateTime now) {
+        return status == Status.CONFIRMED && startsAt.isAfter(now);
+    }
+
+    public void ensureCanReschedule(LocalDateTime now) {
+        if (status == Status.CANCELLED) {
+            throw new BusinessRuleException("Cancelled reservations cannot be rescheduled.");
+        }
+        if (!startsAt.isAfter(now)) {
+            throw new BusinessRuleException("Reservations that already started cannot be rescheduled.");
+        }
+    }
+
+    /** Muda o horário (e opcionalmente o número de pessoas); as regras do novo período são checadas antes. */
+    public void reschedule(LocalDateTime newStartsAt, LocalDateTime newEndsAt, int newAttendees, LocalDateTime now) {
+        ensureCanReschedule(now);
+        this.startsAt = newStartsAt;
+        this.endsAt = newEndsAt;
+        this.attendees = newAttendees;
     }
 
     public boolean belongsTo(String email) {
@@ -129,5 +160,9 @@ public class Reservation {
 
     public LocalDateTime getCancelledAt() {
         return cancelledAt;
+    }
+
+    public UUID getSeriesId() {
+        return seriesId;
     }
 }

@@ -3,7 +3,11 @@ package br.dev.kauan.reservalabs.reservation;
 import br.dev.kauan.reservalabs.reservation.Reservation.Status;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.UUID;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
@@ -29,6 +33,40 @@ public interface ReservationRepository extends JpaRepository<Reservation, Long>,
             """)
     List<Reservation> findByStatusBetween(Long laboratoryId, LocalDateTime from, LocalDateTime to, Status status);
 
+    /** Igual à checagem de sobreposição, ignorando a própria reserva (usado ao remarcar). */
+    @Query("""
+            select count(r) > 0 from Reservation r
+             where r.laboratory.id = :laboratoryId
+               and r.status = :status
+               and r.id <> :excludedId
+               and r.startsAt < :endsAt
+               and r.endsAt > :startsAt
+            """)
+    boolean existsOverlapWithStatusExcluding(Long laboratoryId, LocalDateTime startsAt, LocalDateTime endsAt,
+                                             Status status, Long excludedId);
+
+    /** Todas as reservas (qualquer status) que começam no período, já com o laboratório, para os relatórios. */
+    @Query("""
+            select r from Reservation r
+              join fetch r.laboratory
+             where r.startsAt >= :from and r.startsAt < :to
+             order by r.startsAt
+            """)
+    List<Reservation> findAllStartingBetween(LocalDateTime from, LocalDateTime to);
+
+    @EntityGraph(attributePaths = "laboratory")
+    List<Reservation> findBySeriesIdOrderByStartsAt(UUID seriesId);
+
+    /** Busca paginada carregando o laboratório junto (evita uma consulta por reserva). */
+    @Override
+    @EntityGraph(attributePaths = "laboratory")
+    Page<Reservation> findAll(Specification<Reservation> spec, Pageable pageable);
+
+    default boolean existsConfirmedOverlapExcluding(Long laboratoryId, LocalDateTime startsAt, LocalDateTime endsAt,
+                                                    Long excludedId) {
+        return existsOverlapWithStatusExcluding(laboratoryId, startsAt, endsAt, Status.CONFIRMED, excludedId);
+    }
+
     default boolean existsConfirmedOverlap(Long laboratoryId, LocalDateTime startsAt, LocalDateTime endsAt) {
         return existsOverlapWithStatus(laboratoryId, startsAt, endsAt, Status.CONFIRMED);
     }
@@ -51,11 +89,16 @@ public interface ReservationRepository extends JpaRepository<Reservation, Long>,
                 : (root, query, cb) -> cb.equal(root.get("requesterEmail"), email.trim().toLowerCase());
     }
 
-    static Specification<Reservation> startsBetween(LocalDateTime from, LocalDateTime to) {
+    static Specification<Reservation> startsFrom(LocalDateTime from) {
         return from == null
                 ? Specification.unrestricted()
-                : (root, query, cb) -> cb.and(
-                        cb.greaterThanOrEqualTo(root.get("startsAt"), from), cb.lessThan(root.get("startsAt"), to));
+                : (root, query, cb) -> cb.greaterThanOrEqualTo(root.get("startsAt"), from);
+    }
+
+    static Specification<Reservation> startsBefore(LocalDateTime to) {
+        return to == null
+                ? Specification.unrestricted()
+                : (root, query, cb) -> cb.lessThan(root.get("startsAt"), to);
     }
 
     static Specification<Reservation> status(Status status) {

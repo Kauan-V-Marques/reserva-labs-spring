@@ -27,7 +27,8 @@ The interesting part is **concurrency**: two people trying to book the same lab 
 - No bookings in the past, nor more than **60 days ahead**
 - The number of attendees can't exceed the lab's **capacity**; inactive labs don't accept bookings
 - **Two confirmed bookings never overlap.** Starting exactly when another one ends is allowed
-- Only **the person who made the booking** can cancel it, and only before it starts. The slot becomes free again
+- Only **the person who made the booking** can cancel or reschedule it, and only before it starts. The old slot becomes free again
+- **Weekly series:** the same slot every week for up to 8 weeks, created **all or nothing**: if any date breaks a rule (422) or collides with another booking (409), nothing is saved and the response lists the problem dates. The whole series can be cancelled at once
 
 ### Overlap protection in two layers
 
@@ -103,7 +104,8 @@ flowchart LR
 
 Other implementation details:
 - "Now" comes from an injected `Clock` in the campus time zone (`app.time-zone`), so tests are deterministic
-- The booking search uses Spring Data **Specifications** for the optional filters
+- The booking search uses Spring Data **Specifications** for the optional filters, a whitelist for sorting and an entity graph so each page loads its labs in the same query
+- Occupancy math (clipping to opening hours, spreading minutes over clock hours, percentages) lives in a pure `OccupancyCalculator`
 - `db/migration/common` holds portable scripts and `db/migration/{vendor}` the PostgreSQL-only ones (the exclusion constraint), so the same migrations run on H2 and PostgreSQL
 - `spring.jpa.open-in-view=false`: all database access happens inside service transactions
 
@@ -135,6 +137,7 @@ erDiagram
         varchar status "CONFIRMED or CANCELLED"
         timestamp created_at
         timestamp cancelled_at
+        uuid series_id "weekly series, indexed"
     }
 ```
 
@@ -144,14 +147,20 @@ Five sample labs are created by the `V2__sample_laboratories.sql` migration.
 
 | Method | Route | Description |
 |---|---|---|
-| GET | `/api/labs` | Active labs |
+| GET | `/api/labs?building=&minCapacity=&includeInactive=` | Labs (active only by default) |
 | GET | `/api/labs/{id}` | Lab details |
 | POST / PUT | `/api/labs`, `/api/labs/{id}` | Create / update a lab |
 | GET | `/api/labs/{id}/availability?date=2026-11-20` | Booked and free slots of the day |
+| GET | `/api/labs/available?startsAt=&endsAt=&attendees=` | Labs free in a period that fit the group, smallest first |
 | POST | `/api/reservations` | Make a booking |
-| GET | `/api/reservations?laboratoryId=&date=&email=&status=` | Search with optional filters |
+| GET | `/api/reservations?laboratoryId=&date=&from=&to=&email=&status=&page=&size=&sort=` | Paginated search with optional filters |
 | GET | `/api/reservations/{id}` | Booking details |
+| PUT | `/api/reservations/{id}/period` | Reschedule (same rules and lock as a new booking) |
 | POST | `/api/reservations/{id}/cancel` | Cancel (send the requester's e-mail) |
+| POST | `/api/reservations/series` | Weekly series (all or nothing) |
+| GET | `/api/reservations/series/{seriesId}` | Bookings of a series |
+| POST | `/api/reservations/series/{seriesId}/cancel` | Cancel the remaining bookings of a series |
+| GET | `/api/reports/occupancy?from=&to=&laboratoryId=` | Occupancy per lab, hour of day and weekday |
 | GET | `/actuator/health` | Health check |
 
 Making a booking:
@@ -188,7 +197,55 @@ Availability of a day:
 }
 ```
 
+The search is paginated (`page` starts at 0, `size` up to 100) and sortable by `startsAt`, `createdAt`, `laboratory` or `requesterName`, optionally followed by `,asc` or `,desc`:
+
+```json
+{ "content": [ { "id": 7, "startsAt": "2026-11-20T14:00:00", "...": "..." } ], "page": 0, "size": 20, "totalElements": 1, "totalPages": 1 }
+```
+
 Only slots that can still be booked are listed: gaps shorter than the 30-minute minimum, times that already passed (for today), past days, days beyond the 60-day booking window and inactive labs (`acceptingReservations: false`) return no free slots. More ready-to-run requests for VS Code (REST Client) or IntelliJ are in [`exemplos.http`](exemplos.http).
+
+### Weekly series
+
+```http
+POST /api/reservations/series
+Content-Type: application/json
+
+{
+  "laboratoryId": 1, "requesterName": "Prof. Silva", "requesterEmail": "silva@example.com",
+  "purpose": "Digital electronics class", "attendees": 20,
+  "startsAt": "2026-11-17T19:00", "endsAt": "2026-11-17T22:00", "weeks": 6
+}
+```
+
+If one of the dates is already taken, nothing is created:
+
+```json
+{
+  "title": "Conflict",
+  "status": 409,
+  "detail": "Laboratory ELE-01 is already booked on some dates of the series.",
+  "conflictingDates": ["2026-12-01"]
+}
+```
+
+### Occupancy report
+
+`GET /api/reports/occupancy?from=2026-11-16&to=2026-11-22` returns, for each lab, the open and booked minutes, the occupancy and cancellation rates and the average group size, plus the booked minutes by hour of day and by weekday (ready for a heatmap in a BI tool). Periods can have up to 92 days.
+
+```json
+{
+  "from": "2026-11-16", "to": "2026-11-22", "days": 7,
+  "openMinutes": 30450, "bookedMinutes": 780, "occupancyPercent": 2.56,
+  "laboratories": [
+    { "laboratory": { "id": 2, "code": "ROB-01", "name": "Laboratorio de Robotica" },
+      "openMinutes": 5880, "bookedMinutes": 600, "occupancyPercent": 10.20,
+      "confirmedReservations": 4, "cancelledReservations": 1, "cancellationRatePercent": 20.00, "averageAttendees": 7.5 }
+  ],
+  "byHour": [ { "hour": 14, "bookedMinutes": 240 }, { "hour": 15, "bookedMinutes": 240 } ],
+  "byWeekday": [ { "dayOfWeek": "TUESDAY", "bookedMinutes": 480 } ]
+}
+```
 
 ## Error responses
 
@@ -196,11 +253,11 @@ Errors follow **Problem Details (RFC 9457)**:
 
 | Status | When |
 |---|---|
-| 400 | Invalid fields (listed one by one in the `errors` property), malformed JSON or bad query parameters |
+| 400 | Invalid fields (listed one by one in the `errors` property), malformed JSON, bad query parameters, unsupported sort or page size |
 | 403 | Someone other than the requester tries to cancel |
 | 404 | Lab or booking not found |
-| 409 | Time slot already booked, or duplicated lab code |
-| 422 | A business rule was violated (hours, duration, capacity, booking window...) |
+| 409 | Time slot already booked (for a series, the dates are in `conflictingDates`), or duplicated lab code |
+| 422 | A business rule was violated (hours, duration, capacity, booking window...); for a series, `occurrences` maps each failing date to its reason |
 
 ```json
 {
@@ -237,9 +294,9 @@ Configuration is overridable with the usual Spring environment variables (`SPRIN
 ./mvnw verify
 ```
 
-27 test cases:
-- **Unit tests** for the booking rules (every invalid period is a parameterized case) and for the free-slot calculation (gaps, back-to-back and overlapping bookings, bookings outside opening hours)
-- **End-to-end integration tests** with MockMvc (HTTP → service → JPA → database): creation, conflicts and back-to-back bookings, 422 rules, 400 validation, cancellation permission, availability and search filters
+69 test cases:
+- **Unit tests** for the booking rules (every invalid period is a parameterized case), the free-slot calculation (gaps, back-to-back and overlapping bookings, bookings outside opening hours), the occupancy math and the paging/sorting whitelist
+- **End-to-end integration tests** with MockMvc (HTTP → service → JPA → database): creation, conflicts and back-to-back bookings, 422 rules, 400 validation, cancellation permission, availability, paginated search, rescheduling, all-or-nothing weekly series, free-lab search, lab filters and the occupancy report
 
 Locally the tests use H2 in PostgreSQL mode. On GitHub Actions the same classes run against a **real PostgreSQL 18** service container, including the exclusion constraint; the Surefire reports are uploaded as a build artifact, and a second job builds the Docker image. Dependabot keeps Maven dependencies, GitHub Actions and the Docker base images up to date.
 
@@ -248,14 +305,15 @@ Locally the tests use H2 in PostgreSQL mode. On GitHub Actions the same classes 
 ```text
 src/main/java/br/dev/kauan/reservalabs
 ├── common/        Clock configuration, business exceptions, Problem Details handler
-├── lab/           Laboratory entity, repository (pessimistic lock), DTOs and controller
-└── reservation/   Reservation entity, rules, availability calculator, service, repository, controller
+├── lab/           Laboratory entity, repository (pessimistic lock, free-lab query), DTOs and controller
+├── reservation/   Reservation entity, rules, availability calculator, service, repository, controller
+└── report/        Occupancy report (pure calculator, service, controller)
 src/main/resources
 ├── application.properties
 └── db/migration/
-    ├── common/       V1 tables, V2 sample labs
+    ├── common/       V1 tables, V2 sample labs, V4 weekly series and report indexes
     └── postgresql/   V3 exclusion constraint (PostgreSQL only)
-src/test/java/...  Unit tests (rules, availability) and MockMvc integration tests
+src/test/java/...  Unit tests (rules, availability, occupancy, paging) and MockMvc integration tests
 ```
 
 ## License

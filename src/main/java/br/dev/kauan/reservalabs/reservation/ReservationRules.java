@@ -12,6 +12,8 @@ public final class ReservationRules {
     static final Duration MAX_DURATION = Duration.ofHours(4);
     static final int SLOT_MINUTES = 15;
     static final int MAX_DAYS_AHEAD = 60;
+    /** Uma série cabe na janela de 60 dias: até 8 semanas seguidas (a última começa 7 semanas depois). */
+    static final int MAX_SERIES_WEEKS = 8;
 
     private ReservationRules() {
     }
@@ -21,6 +23,22 @@ public final class ReservationRules {
         if (!lab.isActive()) {
             throw new BusinessRuleException("Laboratory %s is not accepting reservations.".formatted(lab.getCode()));
         }
+        validatePeriod(startsAt, endsAt, now);
+        if (startsAt.toLocalTime().isBefore(lab.getOpensAt()) || endsAt.toLocalTime().isAfter(lab.getClosesAt())) {
+            throw new BusinessRuleException("Laboratory %s is open from %s to %s."
+                    .formatted(lab.getCode(), lab.getOpensAt(), lab.getClosesAt()));
+        }
+        if (attendees > lab.getCapacity()) {
+            throw new BusinessRuleException("Laboratory %s holds at most %d people."
+                    .formatted(lab.getCode(), lab.getCapacity()));
+        }
+    }
+
+    /**
+     * Regras do período que não dependem do laboratório: ordem das datas, mesmo dia, slots de 15 minutos,
+     * duração, início no futuro e antecedência máxima. Usado também na busca de laboratórios livres.
+     */
+    public static void validatePeriod(LocalDateTime startsAt, LocalDateTime endsAt, LocalDateTime now) {
         if (!endsAt.isAfter(startsAt)) {
             throw new BusinessRuleException("The reservation must end after it starts.");
         }
@@ -35,19 +53,11 @@ public final class ReservationRules {
         if (duration.compareTo(MIN_DURATION) < 0 || duration.compareTo(MAX_DURATION) > 0) {
             throw new BusinessRuleException("A reservation must last between 30 minutes and 4 hours.");
         }
-        if (startsAt.toLocalTime().isBefore(lab.getOpensAt()) || endsAt.toLocalTime().isAfter(lab.getClosesAt())) {
-            throw new BusinessRuleException("Laboratory %s is open from %s to %s."
-                    .formatted(lab.getCode(), lab.getOpensAt(), lab.getClosesAt()));
-        }
         if (!startsAt.isAfter(now)) {
             throw new BusinessRuleException("Reservations cannot start in the past.");
         }
         if (startsAt.isAfter(now.plusDays(MAX_DAYS_AHEAD))) {
             throw new BusinessRuleException("Reservations can be made at most %d days ahead.".formatted(MAX_DAYS_AHEAD));
-        }
-        if (attendees > lab.getCapacity()) {
-            throw new BusinessRuleException("Laboratory %s holds at most %d people."
-                    .formatted(lab.getCode(), lab.getCapacity()));
         }
     }
 

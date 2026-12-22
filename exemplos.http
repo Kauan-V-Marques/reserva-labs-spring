@@ -50,8 +50,38 @@ Content-Type: application/json
   "endsAt": "{{day}}T18:00"
 }
 
-### My bookings
-GET http://localhost:8080/api/reservations?email=kauan@example.com
+### Labs in Bloco A with room for 20 people
+GET http://localhost:8080/api/labs?building=Bloco%20A&minCapacity=20
+
+### Which labs are free for a group of 20 from 14:00 to 16:00?
+GET http://localhost:8080/api/labs/available?startsAt={{day}}T14:00&endsAt={{day}}T16:00&attendees=20
+
+### My bookings (paginated, latest first)
+GET http://localhost:8080/api/reservations?email=kauan@example.com&size=10&sort=startsAt,desc
+
+### Reschedule booking 1 (only the requester can)
+PUT http://localhost:8080/api/reservations/1/period
+Content-Type: application/json
+
+{ "requesterEmail": "kauan@example.com", "startsAt": "{{day}}T16:00", "endsAt": "{{day}}T18:00" }
+
+### Weekly class: same slot for 6 weeks, all or nothing
+POST http://localhost:8080/api/reservations/series
+Content-Type: application/json
+
+{
+  "laboratoryId": 1,
+  "requesterName": "Prof. Silva",
+  "requesterEmail": "silva@example.com",
+  "purpose": "Digital electronics class",
+  "attendees": 20,
+  "startsAt": "{{day}}T19:00",
+  "endsAt": "{{day}}T22:00",
+  "weeks": 6
+}
+
+### Occupancy report of the next 7 days
+GET http://localhost:8080/api/reports/occupancy?from={{day}}&to={{$datetime "YYYY-MM-DD" 7 d}}
 
 ### Confirmed bookings of a lab on a day
 GET http://localhost:8080/api/reservations?laboratoryId=2&date={{day}}&status=CONFIRMED

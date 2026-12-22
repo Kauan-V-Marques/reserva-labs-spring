@@ -198,12 +198,235 @@ class ReservationApiTest {
 
         mvc.perform(get("/api/reservations").param("email", "ANA@facens.br").param("date", "2026-11-20"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(1)))
-                .andExpect(jsonPath("$[0].requesterEmail").value("ana@facens.br"));
+                .andExpect(jsonPath("$.content", hasSize(1)))
+                .andExpect(jsonPath("$.content[0].requesterEmail").value("ana@facens.br"));
 
         mvc.perform(get("/api/reservations").param("laboratoryId", String.valueOf(labId)))
-                .andExpect(jsonPath("$", hasSize(3)))
-                .andExpect(jsonPath("$[0].startsAt").value("2026-11-20T08:00:00"));
+                .andExpect(jsonPath("$.content", hasSize(3)))
+                .andExpect(jsonPath("$.totalElements").value(3))
+                .andExpect(jsonPath("$.content[0].startsAt").value("2026-11-20T08:00:00"));
+
+        mvc.perform(get("/api/reservations").param("email", "ana@facens.br")
+                        .param("from", "2026-11-21").param("to", "2026-11-30"))
+                .andExpect(jsonPath("$.content", hasSize(1)))
+                .andExpect(jsonPath("$.content[0].startsAt").value("2026-11-23T09:00:00"));
+    }
+
+    @Test
+    void searchIsPaginatedAndSortable() throws Exception {
+        reserve("2026-11-20T08:00", "2026-11-20T09:00").andExpect(status().isCreated());
+        reserve("2026-11-21T08:00", "2026-11-21T09:00").andExpect(status().isCreated());
+        reserve("2026-11-22T08:00", "2026-11-22T09:00").andExpect(status().isCreated());
+
+        mvc.perform(get("/api/reservations").param("laboratoryId", String.valueOf(labId))
+                        .param("size", "2").param("sort", "startsAt,desc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content", hasSize(2)))
+                .andExpect(jsonPath("$.content[0].startsAt").value("2026-11-22T08:00:00"))
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(2))
+                .andExpect(jsonPath("$.totalElements").value(3))
+                .andExpect(jsonPath("$.totalPages").value(2));
+
+        mvc.perform(get("/api/reservations").param("laboratoryId", String.valueOf(labId))
+                        .param("size", "2").param("page", "1").param("sort", "startsAt,desc"))
+                .andExpect(jsonPath("$.content", hasSize(1)))
+                .andExpect(jsonPath("$.content[0].startsAt").value("2026-11-20T08:00:00"));
+    }
+
+    @Test
+    void invalidSearchParametersReturn400() throws Exception {
+        mvc.perform(get("/api/reservations").param("sort", "password"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.startsWith("Unsupported sort 'password'")));
+        mvc.perform(get("/api/reservations").param("size", "500")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/reservations").param("sort", "startsAt,sideways")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/reservations").param("from", "2026-11-30").param("to", "2026-11-01"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void requesterCanRescheduleAndTheOldSlotBecomesFree() throws Exception {
+        long id = idOf(reserve("2026-11-18T09:00", "2026-11-18T11:00", 8, "dono@facens.br"));
+
+        mvc.perform(put("/api/reservations/{id}/period", id).contentType(MediaType.APPLICATION_JSON).content("""
+                        {"requesterEmail": "Dono@Facens.br", "startsAt": "2026-11-18T14:00",
+                         "endsAt": "2026-11-18T15:30", "attendees": 12}
+                        """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.startsAt").value("2026-11-18T14:00:00"))
+                .andExpect(jsonPath("$.endsAt").value("2026-11-18T15:30:00"))
+                .andExpect(jsonPath("$.attendees").value(12));
+
+        reserve("2026-11-18T09:00", "2026-11-18T11:00").andExpect(status().isCreated());
+
+        // mudar só alguns minutos dentro do próprio horário não conflita consigo mesma
+        reschedule(id, "dono@facens.br", "2026-11-18T14:00", "2026-11-18T16:00").andExpect(status().isOk());
+    }
+
+    @Test
+    void reschedulingFollowsPermissionsRulesAndConflicts() throws Exception {
+        long id = idOf(reserve("2026-11-18T09:00", "2026-11-18T10:00", 8, "dono@facens.br"));
+        reserve("2026-11-18T13:00", "2026-11-18T15:00").andExpect(status().isCreated());
+
+        reschedule(id, "outro@facens.br", "2026-11-18T11:00", "2026-11-18T12:00").andExpect(status().isForbidden());
+        reschedule(id, "dono@facens.br", "2026-11-18T14:00", "2026-11-18T15:00").andExpect(status().isConflict());
+        reschedule(id, "dono@facens.br", "2026-11-18T17:00", "2026-11-18T19:00")
+                .andExpect(status().isUnprocessableContent());
+
+        mvc.perform(post("/api/reservations/{id}/cancel", id).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"requesterEmail\": \"dono@facens.br\"}"))
+                .andExpect(status().isOk());
+        reschedule(id, "dono@facens.br", "2026-11-18T11:00", "2026-11-18T12:00")
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.detail").value("Cancelled reservations cannot be rescheduled."));
+    }
+
+    @Test
+    void weeklySeriesCreatesEveryOccurrenceAndCanBeCancelledTogether() throws Exception {
+        String body = series("2026-11-17T14:00", "2026-11-17T16:00", 3)
+                .andExpect(status().isCreated())
+                .andExpect(header().string("Location", org.hamcrest.Matchers.startsWith("/api/reservations/series/")))
+                .andExpect(jsonPath("$.occurrences").value(3))
+                .andExpect(jsonPath("$.reservations[2].startsAt").value("2026-12-01T14:00:00"))
+                .andReturn().getResponse().getContentAsString();
+        String seriesId = JsonPath.read(body, "$.seriesId");
+
+        mvc.perform(get("/api/reservations/{id}", ((Number) JsonPath.read(body, "$.reservations[1].id")).longValue()))
+                .andExpect(jsonPath("$.seriesId").value(seriesId));
+        reserve("2026-11-24T15:00", "2026-11-24T16:00").andExpect(status().isConflict());
+
+        mvc.perform(post("/api/reservations/series/{id}/cancel", seriesId).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"requesterEmail\": \"outro@facens.br\"}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/reservations/series/{id}/cancel", seriesId).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"requesterEmail\": \"professor@facens.br\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reservations[*].status",
+                        org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.is("CANCELLED"))));
+
+        reserve("2026-11-24T15:00", "2026-11-24T16:00").andExpect(status().isCreated());
+        mvc.perform(get("/api/reservations/series/{id}", java.util.UUID.randomUUID())).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void weeklySeriesIsAllOrNothing() throws Exception {
+        reserve("2026-11-24T15:00", "2026-11-24T16:00").andExpect(status().isCreated());
+
+        series("2026-11-17T14:00", "2026-11-17T16:00", 3)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.conflictingDates", hasSize(1)))
+                .andExpect(jsonPath("$.conflictingDates[0]").value("2026-11-24"));
+
+        // 05/01 e 12/01 cabem na janela de 60 dias, 19/01 não
+        series("2027-01-05T10:00", "2027-01-05T11:00", 3)
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.occurrences['2027-01-19']").value(org.hamcrest.Matchers.containsString("60 days")));
+
+        series("2026-11-17T10:00", "2026-11-17T11:00", 20).andExpect(status().isBadRequest());
+
+        mvc.perform(get("/api/reservations").param("laboratoryId", String.valueOf(labId)))
+                .andExpect(jsonPath("$.totalElements").value(1));
+    }
+
+    @Test
+    void availableLaboratoriesFitTheGroupAndAreFreeInThePeriod() throws Exception {
+        reserve("2026-11-17T14:00", "2026-11-17T16:00").andExpect(status().isCreated());
+
+        // TST-01 (20 lugares) está ocupado; ROB-01 e MEC-01 são pequenos demais; FIS-01 fecha às 18:00
+        mvc.perform(get("/api/labs/available").param("startsAt", "2026-11-17T14:00")
+                        .param("endsAt", "2026-11-17T16:00").param("attendees", "20"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].code").value(org.hamcrest.Matchers.contains("ELE-01", "FIS-01", "INF-01")));
+
+        mvc.perform(get("/api/labs/available").param("startsAt", "2026-11-17T17:00")
+                        .param("endsAt", "2026-11-17T19:00").param("attendees", "20"))
+                .andExpect(jsonPath("$[*].code").value(org.hamcrest.Matchers.contains("ELE-01", "INF-01")));
+
+        mvc.perform(get("/api/labs/available").param("startsAt", "2026-11-17T16:00")
+                        .param("endsAt", "2026-11-17T17:00").param("attendees", "20"))
+                .andExpect(jsonPath("$[0].code").value("TST-01"));
+
+        mvc.perform(get("/api/labs/available").param("startsAt", "2026-11-15T10:00")
+                        .param("endsAt", "2026-11-15T11:00"))
+                .andExpect(status().isUnprocessableContent());
+    }
+
+    @Test
+    void labsCanBeFilteredByBuildingCapacityAndStatus() throws Exception {
+        mvc.perform(get("/api/labs").param("building", "bloco a"))
+                .andExpect(jsonPath("$[*].code").value(org.hamcrest.Matchers.contains("ELE-01", "ROB-01")));
+        mvc.perform(get("/api/labs").param("minCapacity", "30"))
+                .andExpect(jsonPath("$[*].code").value(org.hamcrest.Matchers.contains("FIS-01", "INF-01")));
+
+        mvc.perform(put("/api/labs/{id}", labId).contentType(MediaType.APPLICATION_JSON).content("""
+                        {"code": "TST-01", "name": "Lab de Testes", "building": "Bloco T",
+                         "capacity": 20, "opensAt": "08:00", "closesAt": "18:00", "active": false}
+                        """))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/labs")).andExpect(jsonPath("$", hasSize(5)));
+        mvc.perform(get("/api/labs").param("includeInactive", "true")).andExpect(jsonPath("$", hasSize(6)));
+    }
+
+    @Test
+    void occupancyReportSummarizesBookedTimePerLabHourAndWeekday() throws Exception {
+        reserve("2026-11-17T10:00", "2026-11-17T12:00", 10, "ana@facens.br").andExpect(status().isCreated());
+        reserve("2026-11-17T14:30", "2026-11-17T15:30", 6, "bruno@facens.br").andExpect(status().isCreated());
+        long cancelled = idOf(reserve("2026-11-17T16:00", "2026-11-17T17:00", 4, "carla@facens.br"));
+        mvc.perform(post("/api/reservations/{id}/cancel", cancelled).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"requesterEmail\": \"carla@facens.br\"}"))
+                .andExpect(status().isOk());
+
+        mvc.perform(get("/api/reports/occupancy").param("from", "2026-11-17").param("to", "2026-11-17")
+                        .param("laboratoryId", String.valueOf(labId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.days").value(1))
+                .andExpect(jsonPath("$.laboratories", hasSize(1)))
+                .andExpect(jsonPath("$.laboratories[0].openMinutes").value(600))
+                .andExpect(jsonPath("$.laboratories[0].bookedMinutes").value(180))
+                .andExpect(jsonPath("$.laboratories[0].occupancyPercent").value(30.0))
+                .andExpect(jsonPath("$.laboratories[0].confirmedReservations").value(2))
+                .andExpect(jsonPath("$.laboratories[0].cancelledReservations").value(1))
+                .andExpect(jsonPath("$.laboratories[0].cancellationRatePercent").value(33.33))
+                .andExpect(jsonPath("$.laboratories[0].averageAttendees").value(8.0))
+                .andExpect(jsonPath("$.byHour[*].hour").value(org.hamcrest.Matchers.contains(10, 11, 14, 15)))
+                .andExpect(jsonPath("$.byHour[2].bookedMinutes").value(30))
+                .andExpect(jsonPath("$.byWeekday[0].dayOfWeek").value("TUESDAY"))
+                .andExpect(jsonPath("$.byWeekday[0].bookedMinutes").value(180));
+
+        mvc.perform(get("/api/reports/occupancy").param("from", "2026-11-16").param("to", "2026-11-22"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.laboratories", hasSize(6)))
+                .andExpect(jsonPath("$.bookedMinutes").value(180));
+    }
+
+    @Test
+    void occupancyReportValidatesThePeriod() throws Exception {
+        mvc.perform(get("/api/reports/occupancy").param("from", "2026-11-30").param("to", "2026-11-01"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/reports/occupancy").param("from", "2026-01-01").param("to", "2026-12-31"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/reports/occupancy").param("from", "2026-11-01"))
+                .andExpect(status().isBadRequest());
+    }
+
+    private ResultActions reschedule(long id, String email, String start, String end) throws Exception {
+        return mvc.perform(put("/api/reservations/{id}/period", id).contentType(MediaType.APPLICATION_JSON).content("""
+                {"requesterEmail": "%s", "startsAt": "%s", "endsAt": "%s"}
+                """.formatted(email, start, end)));
+    }
+
+    private ResultActions series(String start, String end, int weeks) throws Exception {
+        return mvc.perform(post("/api/reservations/series").contentType(MediaType.APPLICATION_JSON).content("""
+                {"laboratoryId": %d, "requesterName": "Prof. Silva", "requesterEmail": "professor@facens.br",
+                 "purpose": "Aula semanal de laboratorio", "attendees": 18,
+                 "startsAt": "%s", "endsAt": "%s", "weeks": %d}
+                """.formatted(labId, start, end, weeks)));
+    }
+
+    private static long idOf(ResultActions created) throws Exception {
+        String body = created.andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        return ((Number) JsonPath.read(body, "$.id")).longValue();
     }
 
     @Test

@@ -1,5 +1,6 @@
 package br.dev.kauan.reservalabs.lab;
 
+import br.dev.kauan.reservalabs.common.Exceptions.BadRequestException;
 import br.dev.kauan.reservalabs.common.Exceptions.BusinessRuleException;
 import br.dev.kauan.reservalabs.common.Exceptions.ConflictException;
 import br.dev.kauan.reservalabs.common.Exceptions.NotFoundException;
@@ -10,7 +11,10 @@ import br.dev.kauan.reservalabs.reservation.ReservationService;
 import jakarta.validation.Valid;
 import java.net.URI;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
@@ -35,9 +39,32 @@ public class LaboratoryController {
         this.reservations = reservations;
     }
 
+    /** Laboratórios ativos (ou todos, com {@code includeInactive}), com filtros opcionais por prédio e capacidade. */
     @GetMapping
-    public List<LaboratoryResponse> list() {
-        return repository.findByActiveTrueOrderByCode().stream().map(LaboratoryResponse::from).toList();
+    @Transactional(readOnly = true)
+    public List<LaboratoryResponse> list(
+            @RequestParam(required = false) String building,
+            @RequestParam(required = false) Integer minCapacity,
+            @RequestParam(defaultValue = "false") boolean includeInactive) {
+        Specification<Laboratory> filter = Specification.allOf(
+                LaboratoryRepository.activeOnly(includeInactive),
+                LaboratoryRepository.building(building),
+                LaboratoryRepository.minCapacity(minCapacity));
+        return repository.findAll(filter, Sort.by("code")).stream().map(LaboratoryResponse::from).toList();
+    }
+
+    /** Onde dá para reservar: laboratórios livres no período que comportam a turma, do menor para o maior. */
+    @GetMapping("/available")
+    public List<LaboratoryResponse> available(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime startsAt,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime endsAt,
+            @RequestParam(defaultValue = "1") int attendees) {
+        if (attendees < 1) {
+            throw new BadRequestException("'attendees' must be at least 1.");
+        }
+        return reservations.availableLaboratories(startsAt, endsAt, attendees).stream()
+                .map(LaboratoryResponse::from)
+                .toList();
     }
 
     @GetMapping("/{id}")
