@@ -1,25 +1,38 @@
-# Reserva de Laboratórios
+# Lab Booking API
 
 ![CI](https://github.com/Kauan-V-Marques/reserva-labs-spring/actions/workflows/ci.yml/badge.svg)
 ![Java](https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&logoColor=white)
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1-6DB33F?logo=springboot&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white)
 
-API REST para **reservar laboratórios da faculdade** (eletrônica, robótica, informática...). Ela mostra os horários livres de cada dia, impede reservas que se sobrepõem e aplica as regras de uso de cada laboratório.
+REST API to **book university labs** (electronics, robotics, computer labs...). It shows the free time slots of each day, prevents overlapping bookings and applies the usage rules of every lab.
 
-## Regras de negócio
+The interesting part is **concurrency**: two people trying to book the same lab at the same time can never both succeed, and that guarantee holds both in the application and in the database.
 
-- Horários em blocos de **15 minutos**, com duração entre **30 minutos e 4 horas**, no mesmo dia
-- Só dentro do **horário de funcionamento** do laboratório
-- Não aceita reserva no passado, nem com mais de 60 dias de antecedência
-- O número de participantes não pode passar da **capacidade** do laboratório
-- **Duas reservas confirmadas nunca se sobrepõem.** Começar exatamente quando a outra termina é permitido
-- Só **quem fez a reserva** pode cancelar, e apenas antes de ela começar. O horário volta a ficar livre
+## Contents
 
-### Sobreposição protegida em duas camadas
+- [Business rules](#business-rules)
+- [Architecture](#architecture)
+- [Data model](#data-model)
+- [Endpoints](#endpoints)
+- [Error responses](#error-responses)
+- [How to run](#how-to-run)
+- [Tests and CI](#tests-and-ci)
+- [Project structure](#project-structure)
 
-1. **Na aplicação:** o laboratório é travado com `SELECT ... FOR UPDATE` (lock pessimista) antes da verificação. Assim, dois pedidos simultâneos para o mesmo laboratório esperam a vez em vez de passarem juntos.
-2. **No PostgreSQL:** uma *exclusion constraint* com `tsrange` recusa qualquer sobreposição, mesmo que alguém grave direto no banco:
+## Business rules
+
+- Times in **15-minute slots**, lasting between **30 minutes and 4 hours**, starting and ending on the same day
+- Only within the lab's **opening hours**
+- No bookings in the past, nor more than **60 days ahead**
+- The number of attendees can't exceed the lab's **capacity**; inactive labs don't accept bookings
+- **Two confirmed bookings never overlap.** Starting exactly when another one ends is allowed
+- Only **the person who made the booking** can cancel it, and only before it starts. The slot becomes free again
+
+### Overlap protection in two layers
+
+1. **In the application:** the lab row is locked with `SELECT ... FOR UPDATE` (pessimistic lock) before the overlap check, so simultaneous requests for the same lab wait for their turn instead of passing the check together.
+2. **In PostgreSQL:** an *exclusion constraint* on `tsrange` rejects any overlap, even if someone writes straight to the database:
 
 ```sql
 ALTER TABLE reservations
@@ -28,67 +41,137 @@ ALTER TABLE reservations
     WHERE (status = 'CONFIRMED');
 ```
 
-### Fluxo de uma reserva
+If the constraint ever fires, the API answers `409 Conflict` instead of a 500.
+
+### Booking flow
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor U as Usuário
+    actor U as User
     participant C as ReservationController
     participant S as ReservationService
     participant DB as PostgreSQL
 
     U->>C: POST /api/reservations
-    C->>C: Bean Validation (400 se inválido)
+    C->>C: Bean Validation (400 if invalid)
     C->>S: create(request)
     S->>DB: SELECT laboratory ... FOR UPDATE
-    alt laboratório não existe
+    alt lab does not exist
         S-->>U: 404 Not Found
     end
-    S->>S: ReservationRules.validate (horário, duração, capacidade, antecedência)
-    alt regra violada
+    S->>S: ReservationRules.validate (hours, duration, capacity, booking window)
+    alt rule violated
         S-->>U: 422 Business rule violated
     end
-    S->>DB: existe reserva confirmada sobreposta?
-    alt sim
+    S->>DB: any confirmed overlapping booking?
+    alt yes
         S-->>U: 409 Conflict
     end
-    S->>DB: INSERT reservation (exclusion constraint confere de novo)
+    S->>DB: INSERT reservation (exclusion constraint checks again)
     DB-->>S: ok
-    S-->>U: 201 Created
+    S-->>U: 201 Created + Location header
 ```
 
-## Tecnologias
+## Architecture
 
-| | |
+Packages are organized by feature, and the business rules that don't need a database are plain static functions, easy to unit test.
+
+```mermaid
+flowchart LR
+    client([HTTP client]) --> LC[LaboratoryController]
+    client --> RC[ReservationController]
+    LC --> RS[ReservationService]
+    RC --> RS
+    RS --> RR[ReservationRules<br/>pure validation]
+    RS --> AC[AvailabilityCalculator<br/>pure free-slot math]
+    RS --> RRepo[(ReservationRepository<br/>JPA + Specifications)]
+    LC --> LRepo[(LaboratoryRepository<br/>pessimistic lock)]
+    RS --> LRepo
+    RRepo --> PG[(PostgreSQL 18<br/>Flyway migrations)]
+    LRepo --> PG
+    EH[ApiExceptionHandler<br/>RFC 9457] -.-> client
+```
+
+| Layer | Technology |
 |---|---|
-| Linguagem | Java 25 (records, text blocks) |
+| Language | Java 25 (records, text blocks) |
 | Framework | Spring Boot 4.1 (Web MVC, Data JPA, Validation, Actuator) |
-| Banco | PostgreSQL 18, com migrations Flyway |
-| Testes | JUnit 5, AssertJ, MockMvc. H2 localmente e PostgreSQL real no CI |
-| Infra | Docker, Docker Compose e GitHub Actions |
+| Database | PostgreSQL 18, schema versioned with Flyway (`ddl-auto=validate`) |
+| Tests | JUnit 5, AssertJ, MockMvc; H2 (PostgreSQL mode) locally, real PostgreSQL in CI |
+| Infra | Docker multi-stage build (non-root user), Docker Compose, GitHub Actions, Dependabot |
 
-Outros detalhes da implementação:
-- Os erros seguem o padrão **Problem Details** (RFC 9457): 400 com a lista de campos inválidos, 403, 404, 409 e 422
-- O "agora" vem de um `Clock` injetado, o que deixa os testes determinísticos
-- A busca de reservas usa **Specifications** do Spring Data para os filtros opcionais
-- A pasta `db/migration/{vendor}` guarda scripts exclusivos do PostgreSQL
+Other implementation details:
+- "Now" comes from an injected `Clock` in the campus time zone (`app.time-zone`), so tests are deterministic
+- The booking search uses Spring Data **Specifications** for the optional filters
+- `db/migration/common` holds portable scripts and `db/migration/{vendor}` the PostgreSQL-only ones (the exclusion constraint), so the same migrations run on H2 and PostgreSQL
+- `spring.jpa.open-in-view=false`: all database access happens inside service transactions
+
+## Data model
+
+```mermaid
+erDiagram
+    laboratories ||--o{ reservations : "is booked by"
+
+    laboratories {
+        bigint id PK
+        varchar code UK "e.g. ELE-01"
+        varchar name
+        varchar building
+        int capacity "CHECK > 0"
+        time opens_at
+        time closes_at "CHECK > opens_at"
+        boolean active
+    }
+    reservations {
+        bigint id PK
+        bigint laboratory_id FK
+        varchar requester_name
+        varchar requester_email "stored lowercase, indexed"
+        varchar purpose
+        int attendees "CHECK > 0"
+        timestamp starts_at
+        timestamp ends_at "CHECK > starts_at"
+        varchar status "CONFIRMED or CANCELLED"
+        timestamp created_at
+        timestamp cancelled_at
+    }
+```
+
+Five sample labs are created by the `V2__sample_laboratories.sql` migration.
 
 ## Endpoints
 
-| Método | Rota | Descrição |
+| Method | Route | Description |
 |---|---|---|
-| GET | `/api/labs` | Laboratórios ativos |
-| GET | `/api/labs/{id}` | Detalhe do laboratório |
-| POST / PUT | `/api/labs`, `/api/labs/{id}` | Cadastra / atualiza |
-| GET | `/api/labs/{id}/availability?date=2026-11-20` | Horários reservados e livres do dia |
-| POST | `/api/reservations` | Faz uma reserva |
-| GET | `/api/reservations?laboratoryId=&date=&email=&status=` | Busca com filtros opcionais |
-| GET | `/api/reservations/{id}` | Detalhe da reserva |
-| POST | `/api/reservations/{id}/cancel` | Cancela (informando o e-mail de quem reservou) |
-| GET | `/actuator/health` | Saúde da aplicação |
+| GET | `/api/labs` | Active labs |
+| GET | `/api/labs/{id}` | Lab details |
+| POST / PUT | `/api/labs`, `/api/labs/{id}` | Create / update a lab |
+| GET | `/api/labs/{id}/availability?date=2026-11-20` | Booked and free slots of the day |
+| POST | `/api/reservations` | Make a booking |
+| GET | `/api/reservations?laboratoryId=&date=&email=&status=` | Search with optional filters |
+| GET | `/api/reservations/{id}` | Booking details |
+| POST | `/api/reservations/{id}/cancel` | Cancel (send the requester's e-mail) |
+| GET | `/actuator/health` | Health check |
 
-Exemplo de disponibilidade:
+Making a booking:
+
+```http
+POST /api/reservations
+Content-Type: application/json
+
+{
+  "laboratoryId": 2,
+  "requesterName": "Kauan Marques",
+  "requesterEmail": "kauan@example.com",
+  "purpose": "Sumo robot tests",
+  "attendees": 6,
+  "startsAt": "2026-11-20T14:00",
+  "endsAt": "2026-11-20T16:00"
+}
+```
+
+Availability of a day:
 
 ```json
 {
@@ -104,51 +187,76 @@ Exemplo de disponibilidade:
 }
 ```
 
-Há mais exemplos prontos para usar no VS Code (REST Client) ou no IntelliJ em [`exemplos.http`](exemplos.http).
+Free gaps shorter than the 30-minute minimum booking are not listed. More ready-to-run requests for VS Code (REST Client) or IntelliJ are in [`exemplos.http`](exemplos.http).
 
-## Como rodar
+## Error responses
 
-**Tudo com Docker** (API + PostgreSQL):
+Errors follow **Problem Details (RFC 9457)**:
+
+| Status | When |
+|---|---|
+| 400 | Invalid fields (listed one by one in the `errors` property), malformed JSON or bad query parameters |
+| 403 | Someone other than the requester tries to cancel |
+| 404 | Lab or booking not found |
+| 409 | Time slot already booked, or duplicated lab code |
+| 422 | A business rule was violated (hours, duration, capacity, booking window...) |
+
+```json
+{
+  "type": "about:blank",
+  "title": "Business rule violated",
+  "status": 422,
+  "detail": "Laboratory ROB-01 is open from 08:00 to 22:00.",
+  "instance": "/api/reservations"
+}
+```
+
+## How to run
+
+**Everything with Docker** (API + PostgreSQL):
 
 ```bash
 docker compose up --build
 ```
 
-A API sobe em http://localhost:8080, já com 5 laboratórios de exemplo.
+The API starts at http://localhost:8080 with 5 sample labs.
 
-**Pelo Maven** (com o PostgreSQL do compose):
+**With Maven** (using the PostgreSQL from Compose):
 
 ```bash
 docker compose up -d db
 ./mvnw spring-boot:run
 ```
 
-## Testes
+Configuration is overridable with the usual Spring environment variables (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`) and `APP_TIMEZONE` (the `app.time-zone` property).
+
+## Tests and CI
 
 ```bash
-./mvnw test
+./mvnw verify
 ```
 
-São 26 testes:
-- **Unitários** das regras de reserva (cada período inválido é um caso parametrizado) e do cálculo de horários livres
-- **De integração**, de ponta a ponta com MockMvc: criação, conflito e reservas encostadas, regras 422, validação 400, permissão para cancelar, disponibilidade e filtros
+27 test cases:
+- **Unit tests** for the booking rules (every invalid period is a parameterized case) and for the free-slot calculation (gaps, back-to-back and overlapping bookings, bookings outside opening hours)
+- **End-to-end integration tests** with MockMvc (HTTP → service → JPA → database): creation, conflicts and back-to-back bookings, 422 rules, 400 validation, cancellation permission, availability and search filters
 
-Localmente os testes usam H2 em modo PostgreSQL. No GitHub Actions, as mesmas classes rodam contra um **PostgreSQL 18 real**, incluindo a exclusion constraint.
+Locally the tests use H2 in PostgreSQL mode. On GitHub Actions the same classes run against a **real PostgreSQL 18** service container, including the exclusion constraint; the Surefire reports are uploaded as a build artifact, and a second job builds the Docker image. Dependabot keeps Maven dependencies, GitHub Actions and the Docker base images up to date.
 
----
+## Project structure
 
-<details>
-<summary>English</summary>
+```text
+src/main/java/br/dev/kauan/reservalabs
+├── common/        Clock configuration, business exceptions, Problem Details handler
+├── lab/           Laboratory entity, repository (pessimistic lock), DTOs and controller
+└── reservation/   Reservation entity, rules, availability calculator, service, repository, controller
+src/main/resources
+├── application.properties
+└── db/migration/
+    ├── common/       V1 tables, V2 sample labs
+    └── postgresql/   V3 exclusion constraint (PostgreSQL only)
+src/test/java/...  Unit tests (rules, availability) and MockMvc integration tests
+```
 
-### Lab Booking API
+## License
 
-A **Java 25 / Spring Boot 4** REST API to book university labs, backed by **PostgreSQL** and Flyway migrations.
-
-- 15-minute slots, 30 min to 4 h, within opening hours, no past bookings, up to 60 days ahead, capacity limits
-- No overlapping confirmed bookings, enforced twice: a pessimistic lock in the service and a PostgreSQL `EXCLUDE USING gist` constraint on `tsrange`
-- Daily availability (free and booked slots), requester-only cancellation, RFC 9457 Problem Details errors
-- 26 unit and MockMvc integration tests; H2 locally and a real PostgreSQL 18 in GitHub Actions; Docker Compose
-
-Run: `docker compose up --build`, then call http://localhost:8080/api/labs.
-
-</details>
+[MIT](LICENSE)

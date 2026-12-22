@@ -1,10 +1,10 @@
-### Laboratorios cadastrados
+### Registered labs
 GET http://localhost:8080/api/labs
 
-### Horarios livres do Laboratorio de Robotica em uma data
+### Free slots of the Robotics Lab on a given date
 GET http://localhost:8080/api/labs/2/availability?date=2026-11-20
 
-### Reservar
+### Make a booking
 POST http://localhost:8080/api/reservations
 Content-Type: application/json
 
@@ -12,17 +12,51 @@ Content-Type: application/json
   "laboratoryId": 2,
   "requesterName": "Kauan Marques",
   "requesterEmail": "kauan@example.com",
-  "purpose": "Testes do robo de sumo",
+  "purpose": "Sumo robot tests",
   "attendees": 6,
   "startsAt": "2026-11-20T14:00",
   "endsAt": "2026-11-20T16:00"
 }
 
-### Minhas reservas
+### Overlapping booking -> 409 Conflict
+POST http://localhost:8080/api/reservations
+Content-Type: application/json
+
+{
+  "laboratoryId": 2,
+  "requesterName": "Another student",
+  "requesterEmail": "student@example.com",
+  "purpose": "Group study",
+  "attendees": 4,
+  "startsAt": "2026-11-20T15:00",
+  "endsAt": "2026-11-20T16:30"
+}
+
+### Outside opening hours -> 422 Business rule violated
+POST http://localhost:8080/api/reservations
+Content-Type: application/json
+
+{
+  "laboratoryId": 5,
+  "requesterName": "Kauan Marques",
+  "requesterEmail": "kauan@example.com",
+  "purpose": "Machining practice",
+  "attendees": 4,
+  "startsAt": "2026-11-20T16:30",
+  "endsAt": "2026-11-20T18:00"
+}
+
+### My bookings
 GET http://localhost:8080/api/reservations?email=kauan@example.com
 
-### Cancelar (somente quem reservou)
+### Confirmed bookings of a lab on a day
+GET http://localhost:8080/api/reservations?laboratoryId=2&date=2026-11-20&status=CONFIRMED
+
+### Cancel (only the requester can)
 POST http://localhost:8080/api/reservations/1/cancel
 Content-Type: application/json
 
 { "requesterEmail": "kauan@example.com" }
+
+### Health check
+GET http://localhost:8080/actuator/health

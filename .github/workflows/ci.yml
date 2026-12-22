@@ -4,9 +4,15 @@ on:
   push:
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
+    name: Tests against PostgreSQL
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:18
@@ -31,16 +37,26 @@ jobs:
           java-version: "25"
           cache: maven
 
-      - name: Testes contra PostgreSQL real
+      - name: Build and test against a real PostgreSQL
         run: ./mvnw -B verify
         env:
           SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/reservas
           SPRING_DATASOURCE_USERNAME: reservas
           SPRING_DATASOURCE_PASSWORD: reservas
 
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: target/surefire-reports/
+          if-no-files-found: ignore
+
   docker:
+    name: Docker image
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Build da imagem
+      - name: Build the image
         run: docker build -t reserva-labs .
